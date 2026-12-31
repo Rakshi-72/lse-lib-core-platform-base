@@ -99,15 +99,29 @@ class KernelPrimitivesTest {
     assertThat(hash1).hasSize(64).isNotEqualTo(hash2);
 
     IdempotencyKeyScope scope =
-        new IdempotencyKeyScope(ORG_A, USER_1.toString(), " post /v1/holds ", "key-1");
-    assertThat(scope.methodAndPath()).isEqualTo("POST /V1/HOLDS");
+        new IdempotencyKeyScope(ORG_A, USER_1.toString(), " post /v1/items/AbC ", "key-1");
+    assertThat(scope.methodAndPath()).isEqualTo("POST /v1/items/AbC");
+    assertThat(new IdempotencyKeyScope(ORG_A, USER_1.toString(), "PUT /v1/items/a", "key-1"))
+        .isNotEqualTo(
+            new IdempotencyKeyScope(ORG_A, USER_1.toString(), "PUT /v1/items/A", "key-1"));
     assertThatThrownBy(() -> new IdempotencyKeyScope(ORG_A, " ", "POST /v1", "k"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new IdempotencyKeyScope(ORG_A, "u", "POST /v1", ""))
         .isInstanceOf(IllegalArgumentException.class);
 
+    byte[] raw = new byte[] {(byte) 0x80, (byte) 0xff};
     IdempotencyRecord record =
-        new IdempotencyRecord(hash1, 201, "{}", "application/json", T0.plusSeconds(3600));
+        new IdempotencyRecord(
+            hash1,
+            201,
+            raw,
+            "application/octet-stream",
+            java.util.Map.of("Location", java.util.List.of("/v1/items/1")),
+            T0.plusSeconds(3600));
+    raw[0] = 0x00;
+    assertThat(record.responseBody()).containsExactly((byte) 0x80, (byte) 0xff);
+    assertThat(record.responseHeaders())
+        .containsEntry("Location", java.util.List.of("/v1/items/1"));
     assertThat(record.isExpired(T0)).isFalse();
     assertThat(record.isExpired(T0.plusSeconds(3600))).isTrue();
     assertThat(LseClock.fixed(T0).instant()).isEqualTo(T0);

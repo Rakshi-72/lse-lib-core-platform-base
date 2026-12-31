@@ -104,7 +104,13 @@ public final class ActorContextHeaders {
   }
 
   private static String requireHeader(Map<String, String> headers, String name) {
-    String val = headers.get(name);
+    String val = null;
+    for (Map.Entry<String, String> entry : headers.entrySet()) {
+      if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) {
+        val = entry.getValue();
+        break;
+      }
+    }
     if (val == null || val.isBlank()) {
       throw new ProblemDetailException(
           CoreErrorCode.ACTOR_CONTEXT_INVALID, "Missing required header: " + name);
@@ -123,7 +129,7 @@ public final class ActorContextHeaders {
 
   private static Role parseRole(String raw) {
     try {
-      return Role.valueOf(raw.toUpperCase());
+      return Role.valueOf(raw.toUpperCase(java.util.Locale.ROOT));
     } catch (IllegalArgumentException e) {
       throw new ProblemDetailException(
           CoreErrorCode.ACTOR_CONTEXT_INVALID, "Unknown role: " + raw, e);

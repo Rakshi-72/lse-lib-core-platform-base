@@ -46,6 +46,11 @@ public final class LseArchRules {
             "jakarta.persistence..",
             "java.sql..",
             "javax.sql..",
+            "io.vertx.sqlclient..",
+            "io.vertx.mutiny.sqlclient..",
+            "io.vertx.pgclient..",
+            "io.vertx.mutiny.pgclient..",
+            "io.quarkus.hibernate.reactive..",
             "org.apache.kafka.clients.producer..")
         .allowEmptyShould(true)
         .because(

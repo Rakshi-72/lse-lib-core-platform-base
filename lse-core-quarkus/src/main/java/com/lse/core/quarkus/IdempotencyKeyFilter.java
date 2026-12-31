@@ -23,12 +23,18 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 /**
  * Enforces {@code Idempotency-Key} on {@code POST}/{@code PUT}/{@code PATCH}/{@code DELETE} unless
  * the method or resource class is annotated with {@link NonIdempotent} (ADR-006).
+ *
+ * <p>Requires an {@link IdempotencyStore} CDI bean supplied by the consuming service.
  */
 @Provider
 @Priority(Priorities.USER)
@@ -37,6 +43,23 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
   public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
   public static final String REPLAYED_HEADER = "X-Idempotent-Replay";
   private static final Set<String> MUTATING_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
+  private static final Set<String> SKIPPED_REPLAY_HEADERS =
+      Set.of(
+          "content-type",
+          "content-length",
+          "transfer-encoding",
+          "connection",
+          "date",
+          "server",
+          "keep-alive",
+          "proxy-authenticate",
+          "proxy-authorization",
+          "te",
+          "trailer",
+          "upgrade",
+          "set-cookie",
+          REPLAYED_HEADER.toLowerCase(Locale.ROOT),
+          CorrelationIdFilter.CORRELATION_HEADER.toLowerCase(Locale.ROOT));
 
   private static final String PROP_SCOPE = "lse.idempotency.scope";
   private static final String PROP_HASH = "lse.idempotency.hash";
@@ -55,16 +78,13 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
 
   @Override
   public void filter(ContainerRequestContext requestContext) throws IOException {
-    String method = requestContext.getMethod().toUpperCase();
+    String method = requestContext.getMethod().toUpperCase(Locale.ROOT);
     if (!MUTATING_METHODS.contains(method) || isOptedOut()) {
       return;
     }
 
     String path = requestContext.getUriInfo().getPath();
-    String traceId =
-        CorrelationIdFilter.resolveCorrelationId(
-            requestContext.getHeaderString(CorrelationIdFilter.CORRELATION_HEADER),
-            requestContext.getHeaderString(CorrelationIdFilter.TRACEPARENT_HEADER));
+    String traceId = resolveTraceId(requestContext);
 
     String key = requestContext.getHeaderString(IDEMPOTENCY_KEY_HEADER);
     if (key == null || key.isBlank()) {
@@ -98,13 +118,24 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       }
       case IdempotencyDecision.Replay r -> {
         requestContext.setProperty(PROP_REPLAY, Boolean.TRUE);
-        requestContext.abortWith(
+        Response.ResponseBuilder builder =
             Response.status(r.status())
                 .type(r.contentType())
                 .header(REPLAYED_HEADER, "true")
-                .entity(r.body())
-                .build());
+                .entity(r.body());
+        r.headers()
+            .forEach((name, values) -> {
+              for (String v : values) {
+                builder.header(name, v);
+              }
+            });
+        requestContext.abortWith(builder.build());
       }
+      case IdempotencyDecision.InProgress ip ->
+          abort(
+              requestContext,
+              ProblemDetail.of(
+                  CoreErrorCode.IDEMPOTENCY_KEY_IN_PROGRESS, ip.message(), path, traceId));
       case IdempotencyDecision.Conflict c ->
           abort(
               requestContext,
@@ -129,14 +160,45 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
     }
     int status = responseContext.getStatus();
     if (status >= 500) {
+      evaluator.release(scope, hash);
       return;
     }
     String contentType =
         responseContext.getMediaType() != null
             ? responseContext.getMediaType().toString()
             : MediaType.APPLICATION_JSON;
-    String body = serializeEntity(responseContext.getEntity());
-    evaluator.recordResponse(scope, hash, status, body, contentType);
+    byte[] body = serializeEntity(responseContext.getEntity());
+    Map<String, List<String>> replayHeaders = captureReplayableHeaders(responseContext);
+    evaluator.recordResponse(scope, hash, status, body, contentType, replayHeaders);
+  }
+
+  private static String resolveTraceId(ContainerRequestContext requestContext) {
+    Object existing = requestContext.getProperty(CorrelationIdFilter.MDC_CORRELATION_ID);
+    if (existing instanceof String s && !s.isBlank()) {
+      return s;
+    }
+    return CorrelationIdFilter.resolveCorrelationId(
+        requestContext.getHeaderString(CorrelationIdFilter.CORRELATION_HEADER),
+        requestContext.getHeaderString(CorrelationIdFilter.TRACEPARENT_HEADER));
+  }
+
+  private static Map<String, List<String>> captureReplayableHeaders(
+      ContainerResponseContext responseContext) {
+    Map<String, List<String>> captured = new LinkedHashMap<>();
+    if (responseContext.getStringHeaders() == null) {
+      return Map.of();
+    }
+    responseContext
+        .getStringHeaders()
+        .forEach((name, values) -> {
+          if (name != null
+              && values != null
+              && !values.isEmpty()
+              && !SKIPPED_REPLAY_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+            captured.put(name, List.copyOf(values));
+          }
+        });
+    return captured;
   }
 
   private boolean isOptedOut() {
@@ -151,18 +213,18 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
     return c != null && c.isAnnotationPresent(NonIdempotent.class);
   }
 
-  private String serializeEntity(Object entity) {
+  private byte[] serializeEntity(Object entity) {
     if (entity == null) {
-      return "";
-    }
-    if (entity instanceof String s) {
-      return s;
+      return new byte[0];
     }
     if (entity instanceof byte[] bytes) {
-      return new String(bytes, StandardCharsets.UTF_8);
+      return bytes.clone();
+    }
+    if (entity instanceof String s) {
+      return s.getBytes(StandardCharsets.UTF_8);
     }
     try {
-      return objectMapper.writeValueAsString(entity);
+      return objectMapper.writeValueAsBytes(entity);
     } catch (JsonProcessingException e) {
       throw new IllegalStateException("Failed to serialize idempotent response body", e);
     }

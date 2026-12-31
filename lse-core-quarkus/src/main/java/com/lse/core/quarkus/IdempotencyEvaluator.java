@@ -3,17 +3,30 @@ package com.lse.core.quarkus;
 import com.lse.core.kernel.IdempotencyDecision;
 import com.lse.core.kernel.IdempotencyKeyScope;
 import com.lse.core.kernel.IdempotencyRecord;
+import com.lse.core.kernel.LseClock;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
-/** Core evaluation logic deciding proceed, replay, or 409 payload-mismatch conflict. */
-public final class IdempotencyEvaluator {
+/**
+ * Core evaluation logic that atomically claims an idempotency scope before returning {@link
+ * IdempotencyDecision.Proceed}. Consuming services provide an {@link IdempotencyStore} CDI bean.
+ */
+@ApplicationScoped
+public class IdempotencyEvaluator {
 
   private final IdempotencyStore store;
   private final Clock clock;
   private final Duration ttl;
+
+  @Inject
+  public IdempotencyEvaluator(IdempotencyStore store) {
+    this(store, LseClock.utc(), IdempotencyStore.DEFAULT_TTL);
+  }
 
   public IdempotencyEvaluator(IdempotencyStore store, Clock clock, Duration ttl) {
     this.store = Objects.requireNonNull(store, "store must not be null");
@@ -27,23 +40,39 @@ public final class IdempotencyEvaluator {
   public IdempotencyDecision evaluate(IdempotencyKeyScope scope, String payloadHash) {
     Objects.requireNonNull(scope, "scope must not be null");
     Objects.requireNonNull(payloadHash, "payloadHash must not be null");
-    Optional<IdempotencyRecord> existing = store.find(scope);
-    if (existing.isEmpty()) {
-      return new IdempotencyDecision.Proceed();
-    }
-    IdempotencyRecord rec = existing.get();
-    if (!rec.payloadHash().equals(payloadHash)) {
-      return new IdempotencyDecision.Conflict(
-          "Idempotency-Key was already used with a different request payload");
-    }
-    return new IdempotencyDecision.Replay(
-        rec.responseStatus(), rec.responseBody(), rec.contentType());
+    return switch (store.claim(scope, payloadHash, clock.instant().plus(ttl))) {
+      case IdempotencyStore.ClaimResult.Claimed _ -> new IdempotencyDecision.Proceed();
+      case IdempotencyStore.ClaimResult.InProgress ip ->
+          !ip.payloadHash().equals(payloadHash)
+              ? new IdempotencyDecision.Conflict(
+                  "Idempotency-Key was already used with a different request payload")
+              : new IdempotencyDecision.InProgress(
+                  "A request with this Idempotency-Key is currently in progress");
+      case IdempotencyStore.ClaimResult.Existing ex -> {
+        IdempotencyRecord rec = ex.record();
+        yield !rec.payloadHash().equals(payloadHash)
+            ? new IdempotencyDecision.Conflict(
+                "Idempotency-Key was already used with a different request payload")
+            : new IdempotencyDecision.Replay(
+                rec.responseStatus(), rec.responseBody(), rec.contentType(), rec.responseHeaders());
+      }
+    };
   }
 
   public void recordResponse(
-      IdempotencyKeyScope scope, String payloadHash, int status, String body, String contentType) {
+      IdempotencyKeyScope scope,
+      String payloadHash,
+      int status,
+      byte[] body,
+      String contentType,
+      Map<String, List<String>> headers) {
     store.save(
         scope,
-        new IdempotencyRecord(payloadHash, status, body, contentType, clock.instant().plus(ttl)));
+        new IdempotencyRecord(
+            payloadHash, status, body, contentType, headers, clock.instant().plus(ttl)));
+  }
+
+  public void release(IdempotencyKeyScope scope, String payloadHash) {
+    store.release(scope, payloadHash);
   }
 }

@@ -23,18 +23,25 @@ public class CorrelationIdFilter implements ContainerRequestFilter, ContainerRes
   public static final String MDC_TRACE_ID = "traceId";
 
   private static final Pattern TRACEPARENT_RE =
-      Pattern.compile("^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$");
+      Pattern.compile("^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$");
 
   public static String extractTraceId(String traceparent) {
     if (traceparent == null || traceparent.isBlank()) {
       return null;
     }
-    Matcher m = TRACEPARENT_RE.matcher(traceparent.trim().toLowerCase());
+    Matcher m = TRACEPARENT_RE.matcher(traceparent.trim().toLowerCase(java.util.Locale.ROOT));
     if (!m.matches()) {
       return null;
     }
-    String traceId = m.group(1);
-    return traceId.equals("00000000000000000000000000000000") ? null : traceId;
+    String version = m.group(1);
+    String traceId = m.group(2);
+    String parentId = m.group(3);
+    if (version.equals("ff")
+        || traceId.equals("00000000000000000000000000000000")
+        || parentId.equals("0000000000000000")) {
+      return null;
+    }
+    return traceId;
   }
 
   public static String resolveCorrelationId(String correlationHeader, String traceparentHeader) {

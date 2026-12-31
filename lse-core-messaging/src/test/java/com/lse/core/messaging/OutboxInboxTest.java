@@ -75,10 +75,30 @@ class OutboxInboxTest {
     assertThat(OutboxRelay.backoffForAttempt(4)).isEqualTo(Duration.ofMinutes(2));
     assertThat(OutboxRelay.backoffForAttempt(5)).isEqualTo(Duration.ofMinutes(10));
     assertThat(OutboxRelay.backoffForAttempt(8)).isEqualTo(Duration.ofMinutes(10));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            CloudEventEnvelope.of(
+                eventId, "", "com.lse.booking.created.v1", T0, "b-1", ORG_A, null, null, data))
+        .isInstanceOf(IllegalArgumentException.class);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            CloudEventEnvelope.of(
+                eventId,
+                "bad source",
+                "com.lse.booking.created.v1",
+                T0,
+                "b-1",
+                ORG_A,
+                null,
+                null,
+                data))
+        .isInstanceOf(IllegalArgumentException.class);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            CloudEventEnvelope.of(eventId, "/bookings", " ", T0, "b-1", ORG_A, null, null, data))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
-  void outboxRelayPublishesToKafkaHandlesDlqPrunesAndInboxDedupes() throws Exception {
+  void outboxRelayPublishesToKafkaHandlesDlqInterruptPrunesAndInboxDedupes() throws Exception {
     String ddl =
         new String(
             OutboxInboxTest.class
@@ -114,14 +134,15 @@ class OutboxInboxTest {
       outboxRepo.insert(conn, okEvent);
 
       try (KafkaEventPublisher publisher =
-          new KafkaEventPublisher(KAFKA.getBootstrapServers(), topic)) {
+          new KafkaEventPublisher(
+              KAFKA.getBootstrapServers(), topic, "lse-ms-edsoa-core-booking-service")) {
         OutboxRelay relay =
             new OutboxRelay(outboxRepo, inboxRepo, publisher, LseClock.fixed(T0), meters);
         OutboxRelay.RelayResult res = relay.pollOnce(conn);
         assertThat(res).isEqualTo(new OutboxRelay.RelayResult(1, 1, 0, 0));
       }
 
-      // Consume and verify partition key + headers on real Kafka
+      // Consume and verify partition key + conforming CloudEvents binary-mode headers
       Properties cProps = new Properties();
       cProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers());
       cProps.put(ConsumerConfig.GROUP_ID_CONFIG, "lse-test-consumer");
@@ -137,7 +158,18 @@ class OutboxInboxTest {
         assertThat(rec.key()).isEqualTo("booking-123");
         assertThat(
                 new String(
-                    rec.headers().lastHeader("organizationid").value(), StandardCharsets.UTF_8))
+                    rec.headers().lastHeader("ce_specversion").value(), StandardCharsets.UTF_8))
+            .isEqualTo("1.0");
+        assertThat(
+                new String(rec.headers().lastHeader("ce_source").value(), StandardCharsets.UTF_8))
+            .isEqualTo("lse-ms-edsoa-core-booking-service");
+        assertThat(
+                new String(
+                    rec.headers().lastHeader("content-type").value(), StandardCharsets.UTF_8))
+            .isEqualTo("application/json");
+        assertThat(
+                new String(
+                    rec.headers().lastHeader("ce_organizationid").value(), StandardCharsets.UTF_8))
             .isEqualTo(ORG_A.toString());
       }
 
@@ -145,6 +177,50 @@ class OutboxInboxTest {
       assertThat(inboxRepo.tryMarkProcessed(conn, "grp-booking", okEventId, T0)).isTrue();
       assertThat(inboxRepo.tryMarkProcessed(conn, "grp-booking", okEventId, T0)).isFalse();
       assertThat(inboxRepo.tryMarkProcessed(conn, "grp-booking", okEventId, T0)).isFalse();
+
+      // 2b. InterruptedException leaves event untouched (0 attempts) and restores interrupt flag
+      UUID intrEventId = UUID.randomUUID();
+      outboxRepo.insert(
+          conn,
+          new OutboxEvent(
+              intrEventId,
+              "booking",
+              "booking-intr",
+              "com.lse.booking.intr.v1",
+              "{}",
+              "{}",
+              ORG_A,
+              T0,
+              0));
+      OutboxRelay interruptingRelay =
+          new OutboxRelay(
+              outboxRepo,
+              inboxRepo,
+              event -> {
+                throw new InterruptedException("shutdown");
+              },
+              LseClock.fixed(T0),
+              meters);
+      try {
+        OutboxRelay.RelayResult intrRes = interruptingRelay.pollOnce(conn);
+        assertThat(intrRes).isEqualTo(new OutboxRelay.RelayResult(1, 0, 0, 0));
+        assertThat(Thread.currentThread().isInterrupted()).isTrue();
+      } finally {
+        Thread.interrupted();
+      }
+      try (Statement st = conn.createStatement();
+          ResultSet rs =
+              st.executeQuery(
+                  "SELECT attempt_count, dead_lettered_at FROM outbox_event WHERE id = '"
+                      + intrEventId
+                      + "'")) {
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getInt(1)).isZero();
+        assertThat(rs.getTimestamp(2)).isNull();
+      }
+      try (Statement st = conn.createStatement()) {
+        st.execute("DELETE FROM outbox_event WHERE id = '" + intrEventId + "'");
+      }
 
       // 3. Failing relay retries with backoff and dead-letters at 8th attempt + increments metric
       UUID dlqEventId = UUID.randomUUID();
@@ -198,6 +274,61 @@ class OutboxInboxTest {
       OutboxRelay.RelayResult finalRes = failingRelay.pollOnce(conn);
       assertThat(finalRes.deadLettered()).isEqualTo(1);
       assertThat(meters.counter(OutboxRelay.DLQ_METRIC_NAME).count()).isEqualTo(1.0);
+
+      // 3b. Slow failing publish computes backoff from failure time, not batch start time
+      UUID slowEventId = UUID.randomUUID();
+      Instant batchStart = T0.plus(Duration.ofHours(1));
+      outboxRepo.insert(
+          conn,
+          new OutboxEvent(
+              slowEventId,
+              "booking",
+              "booking-slow",
+              "com.lse.booking.slow.v1",
+              "{}",
+              "{}",
+              ORG_A,
+              batchStart,
+              0));
+      AtomicReference<Instant> slowClockRef = new AtomicReference<>(batchStart);
+      Clock slowClock =
+          new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+              return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+              return this;
+            }
+
+            @Override
+            public Instant instant() {
+              return slowClockRef.get();
+            }
+          };
+      OutboxRelay slowRelay =
+          new OutboxRelay(
+              outboxRepo,
+              inboxRepo,
+              event -> {
+                slowClockRef.set(batchStart.plusSeconds(10));
+                throw new RuntimeException("timeout");
+              },
+              slowClock,
+              meters);
+      slowRelay.pollOnce(conn);
+      try (Statement st = conn.createStatement();
+          ResultSet rs =
+              st.executeQuery(
+                  "SELECT next_attempt_at FROM outbox_event WHERE id = '" + slowEventId + "'")) {
+        assertThat(rs.next()).isTrue();
+        assertThat(rs.getTimestamp(1).toInstant()).isEqualTo(batchStart.plusSeconds(11));
+      }
+      try (Statement st = conn.createStatement()) {
+        st.execute("DELETE FROM outbox_event WHERE id = '" + slowEventId + "'");
+      }
 
       try (Statement st = conn.createStatement();
           ResultSet rs =

@@ -11,9 +11,13 @@ import com.lse.core.kernel.LseClock;
 import com.lse.core.kernel.PayloadHasher;
 import com.lse.core.kernel.ProblemDetail;
 import com.lse.core.kernel.Role;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -27,7 +31,7 @@ class QuarkusPrimitivesTest {
   private static final UUID USER_1 = UUID.fromString("22222222-2222-2222-2222-222222222222");
 
   @Test
-  void idempotencyEvaluatorHandlesProceedReplayConflictTenantIsolationAndExpiry() {
+  void idempotencyEvaluatorHandlesAtomicClaimReplayBinaryHeadersConflictAndExpiry() {
     Clock clock = LseClock.fixed(T0);
     InMemoryIdempotencyStore store = new InMemoryIdempotencyStore(clock);
     IdempotencyEvaluator evaluator =
@@ -42,21 +46,37 @@ class QuarkusPrimitivesTest {
         new IdempotencyKeyScope(ORG_B, USER_1.toString(), "POST /v1/holds", "idem-1");
     String hash1 = PayloadHasher.sha256Hex("{\"qty\":2}");
     String hash2 = PayloadHasher.sha256Hex("{\"qty\":3}");
+    byte[] binaryBody = new byte[] {(byte) 0x80, (byte) 0xff, 0x41};
+    Map<String, List<String>> headers = Map.of("Location", List.of("/v1/holds/h1"));
 
+    // First request atomically claims; concurrent duplicate returns InProgress; different hash
+    // Conflicts.
     assertThat(evaluator.evaluate(scopeA, hash1)).isInstanceOf(IdempotencyDecision.Proceed.class);
-    evaluator.recordResponse(scopeA, hash1, 201, "{\"holdId\":\"h1\"}", "application/json");
-
-    // Same key + same payload replays identically
     assertThat(evaluator.evaluate(scopeA, hash1))
-        .isEqualTo(new IdempotencyDecision.Replay(201, "{\"holdId\":\"h1\"}", "application/json"));
-
-    // Same key + different payload rejects with Conflict (409)
+        .isInstanceOf(IdempotencyDecision.InProgress.class);
     assertThat(evaluator.evaluate(scopeA, hash2)).isInstanceOf(IdempotencyDecision.Conflict.class);
 
-    // Different tenant with same key stays isolated
+    // Releasing an in-progress claim allows retry to proceed again.
+    evaluator.release(scopeA, hash1);
+    assertThat(evaluator.evaluate(scopeA, hash1)).isInstanceOf(IdempotencyDecision.Proceed.class);
+
+    evaluator.recordResponse(scopeA, hash1, 201, binaryBody, "application/octet-stream", headers);
+
+    // Releasing after completion must never delete completed outcome.
+    evaluator.release(scopeA, hash1);
+
+    // Same key + same payload replays lossless bytes and headers identically.
+    assertThat(evaluator.evaluate(scopeA, hash1))
+        .isEqualTo(
+            new IdempotencyDecision.Replay(201, binaryBody, "application/octet-stream", headers));
+
+    // Same key + different payload rejects with Conflict (409).
+    assertThat(evaluator.evaluate(scopeA, hash2)).isInstanceOf(IdempotencyDecision.Conflict.class);
+
+    // Different tenant with same key stays isolated.
     assertThat(evaluator.evaluate(scopeB, hash2)).isInstanceOf(IdempotencyDecision.Proceed.class);
 
-    // After 24h TTL expires, key may proceed again
+    // After 24h TTL expires, key may proceed again.
     InMemoryIdempotencyStore expiredStore =
         new InMemoryIdempotencyStore(LseClock.fixed(T0.plus(Duration.ofHours(25))));
     expiredStore.save(scopeA, store.find(scopeA).orElseThrow());
@@ -64,11 +84,30 @@ class QuarkusPrimitivesTest {
   }
 
   @Test
-  void actorContextHeadersRoundTripAndRejectExpiredSupportGrants() {
+  void actorContextHeadersRoundTripCaseInsensitivelyAndUseRootLocale() {
     ActorContext.TenantActor tenant =
         new ActorContext.TenantActor(ORG_A, USER_1, Set.of(Role.OWNER, Role.FINANCE));
     assertThat(ActorContextHeaders.fromHeaders(ActorContextHeaders.toHeaders(tenant), T0))
         .isEqualTo(tenant);
+
+    Locale previous = Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+      Map<String, String> lowerHeaders =
+          Map.of(
+              "x-lse-actor-type",
+              "tenant",
+              "x-lse-organization-id",
+              ORG_A.toString(),
+              "x-lse-actor-id",
+              USER_1.toString(),
+              "x-lse-actor-roles",
+              "admin");
+      assertThat(ActorContextHeaders.fromHeaders(lowerHeaders, T0))
+          .isEqualTo(new ActorContext.TenantActor(ORG_A, USER_1, Set.of(Role.ADMIN)));
+    } finally {
+      Locale.setDefault(previous);
+    }
 
     ActorContext.ConsumerActor consumer = new ActorContext.ConsumerActor(USER_1);
     assertThat(ActorContextHeaders.fromHeaders(ActorContextHeaders.toHeaders(consumer), T0))
@@ -97,6 +136,14 @@ class QuarkusPrimitivesTest {
     String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     assertThat(CorrelationIdFilter.extractTraceId(traceparent))
         .isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
+    assertThat(
+            CorrelationIdFilter.extractTraceId(
+                "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
+        .isNull();
+    assertThat(
+            CorrelationIdFilter.extractTraceId(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"))
+        .isNull();
     assertThat(CorrelationIdFilter.resolveCorrelationId("req-99", traceparent)).isEqualTo("req-99");
     assertThat(CorrelationIdFilter.resolveCorrelationId(null, traceparent))
         .isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
@@ -109,5 +156,13 @@ class QuarkusPrimitivesTest {
     assertThat(resp.getMediaType().toString()).isEqualTo(ProblemDetail.MEDIA_TYPE);
     assertThat(resp.getEntity()).isInstanceOf(ProblemDetail.class);
     assertThat(((ProblemDetail) resp.getEntity()).code()).isEqualTo("VALIDATION_FAILED");
+
+    var rateLimit =
+        mapper.toResponse(
+            new WebApplicationException(
+                "slow down", Response.status(429).header("Retry-After", "12").build()));
+    assertThat(rateLimit.getStatus()).isEqualTo(429);
+    assertThat(rateLimit.getHeaderString("Retry-After")).isEqualTo("12");
+    assertThat(rateLimit.getMediaType().toString()).isEqualTo(ProblemDetail.MEDIA_TYPE);
   }
 }

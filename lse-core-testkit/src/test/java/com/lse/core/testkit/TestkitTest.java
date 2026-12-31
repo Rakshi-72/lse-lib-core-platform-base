@@ -12,12 +12,16 @@ import org.junit.jupiter.api.Test;
 class TestkitTest {
 
   @Test
-  void fixedClockExtensionStepsDeterministically() {
+  void fixedClockExtensionStepsDeterministicallyAndHonorsZones() {
     Instant t0 = Instant.parse("2026-12-31T00:00:00Z");
     FixedClockExtension ext = new FixedClockExtension(t0);
+    var pacific = ext.clock().withZone(java.time.ZoneOffset.ofHours(-8));
     assertThat(ext.clock().instant()).isEqualTo(t0);
-    ext.advance(Duration.ofMinutes(15));
-    assertThat(ext.now()).isEqualTo(t0.plus(Duration.ofMinutes(15)));
+    assertThat(java.time.LocalDate.now(pacific)).isEqualTo(java.time.LocalDate.of(2026, 12, 30));
+    assertThatThrownBy(() -> ext.clock().withZone(null)).isInstanceOf(NullPointerException.class);
+    ext.advance(Duration.ofDays(1));
+    assertThat(ext.now()).isEqualTo(t0.plus(Duration.ofDays(1)));
+    assertThat(java.time.LocalDate.now(pacific)).isEqualTo(java.time.LocalDate.of(2026, 12, 31));
   }
 
   @Test
@@ -31,7 +35,7 @@ class TestkitTest {
   }
 
   @Test
-  void archRulesPassOnKernelAndSystemCheckRejectsSqlUsage() {
+  void archRulesPassOnKernelAndSystemCheckRejectsSqlAndReactiveSqlUsage() {
     var kernelClasses = new ClassFileImporter().importPackages("com.lse.core.kernel");
     LseArchRules.checkCoreService(kernelClasses);
 
@@ -39,9 +43,18 @@ class TestkitTest {
     assertThatThrownBy(() -> LseArchRules.checkSystemBff(badBffClasses))
         .isInstanceOf(AssertionError.class)
         .hasMessageContaining("stateless");
+
+    var badReactiveClasses = new ClassFileImporter().importClasses(BadReactiveSqlProbe.class);
+    assertThatThrownBy(() -> LseArchRules.checkSystemBff(badReactiveClasses))
+        .isInstanceOf(AssertionError.class)
+        .hasMessageContaining("stateless");
   }
 
   static final class BadSqlProbe {
     java.sql.Connection forbidden;
+  }
+
+  static final class BadReactiveSqlProbe {
+    io.vertx.sqlclient.DummySqlClient forbidden;
   }
 }

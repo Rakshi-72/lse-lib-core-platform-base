@@ -1,5 +1,6 @@
 package com.lse.core.kernel;
 
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -24,7 +25,18 @@ public record IdempotencyKeyScope(
       throw new IllegalArgumentException("idempotencyKey must not be blank");
     }
     principalId = principalId.trim();
-    methodAndPath = methodAndPath.trim().toUpperCase();
+    methodAndPath = normalizeMethodAndPath(methodAndPath);
     idempotencyKey = idempotencyKey.trim();
+  }
+
+  private static String normalizeMethodAndPath(String raw) {
+    String trimmed = raw.trim();
+    int sep = trimmed.indexOf(' ');
+    if (sep < 0) {
+      return trimmed.toUpperCase(Locale.ROOT);
+    }
+    String method = trimmed.substring(0, sep).toUpperCase(Locale.ROOT);
+    String path = trimmed.substring(sep).trim();
+    return path.isEmpty() ? method : method + " " + path;
   }
 }

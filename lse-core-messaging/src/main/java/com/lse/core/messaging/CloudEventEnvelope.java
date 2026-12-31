@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
@@ -40,6 +42,17 @@ public record CloudEventEnvelope(
     Objects.requireNonNull(type, "type must not be null");
     Objects.requireNonNull(time, "time must not be null");
     Objects.requireNonNull(data, "data must not be null");
+    if (source.isBlank()) {
+      throw new IllegalArgumentException("CloudEvents source must not be blank");
+    }
+    try {
+      new URI(source);
+    } catch (URISyntaxException e) {
+      throw new IllegalArgumentException("CloudEvents source must be a valid URI-reference", e);
+    }
+    if (type.isBlank()) {
+      throw new IllegalArgumentException("CloudEvents type must not be blank");
+    }
     if (specversion == null || specversion.isBlank()) {
       specversion = SPEC_VERSION;
     }

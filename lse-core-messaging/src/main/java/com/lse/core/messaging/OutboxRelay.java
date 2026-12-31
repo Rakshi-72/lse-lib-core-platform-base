@@ -97,6 +97,7 @@ public final class OutboxRelay {
     int published = 0;
     int retried = 0;
     int deadLettered = 0;
+    boolean interrupted = false;
     try {
       Instant now = clock.instant();
       List<OutboxEvent> claimed = outboxRepository.claimBatch(conn, now, batchSize);
@@ -105,7 +106,12 @@ public final class OutboxRelay {
           publisher.publish(event);
           outboxRepository.markPublished(conn, event.id(), clock.instant());
           published++;
+        } catch (InterruptedException ex) {
+          // Leave the interrupted event untouched, commit already-published rows, and re-interrupt.
+          interrupted = true;
+          break;
         } catch (Exception ex) {
+          Instant failedAt = clock.instant();
           int nextAttempt = event.attemptCount() + 1;
           Duration delay = backoffForAttempt(nextAttempt);
           boolean dlq =
@@ -114,12 +120,11 @@ public final class OutboxRelay {
                   event.id(),
                   nextAttempt,
                   maxAttempts,
-                  now.plus(delay),
-                  now,
+                  failedAt.plus(delay),
+                  failedAt,
                   ex.getMessage());
           if (dlq) {
             deadLettered++;
-            dlqCounter.increment();
             LOG.error(
                 "Outbox event {} ({}) dead-lettered after {} attempts: {}",
                 event.id(),
@@ -132,6 +137,12 @@ public final class OutboxRelay {
         }
       }
       conn.commit();
+      if (deadLettered > 0) {
+        dlqCounter.increment(deadLettered);
+      }
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
       return new RelayResult(claimed.size(), published, retried, deadLettered);
     } catch (SQLException | RuntimeException ex) {
       conn.rollback();

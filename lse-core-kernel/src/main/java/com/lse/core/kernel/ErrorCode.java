@@ -1,7 +1,11 @@
 package com.lse.core.kernel;
 
+import java.util.Locale;
+
 /** Stable machine-readable error code contract mapped to RFC 9457 {@link ProblemDetail}. */
 public interface ErrorCode {
+
+  String TYPE_URI_BASE = "https://errors.letsscheduleeventz.example/";
 
   String code();
 
@@ -10,6 +14,6 @@ public interface ErrorCode {
   String defaultTitle();
 
   default String typeUri() {
-    return "https://errors.letsscheduleeventz.example/" + code().toLowerCase().replace('_', '-');
+    return TYPE_URI_BASE + code().toLowerCase(Locale.ROOT).replace('_', '-');
   }
 }

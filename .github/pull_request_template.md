@@ -1,6 +1,8 @@
 <!--
-  Copy this template to .github/pull_request_template.md in every LSE repository.
-  CI validates the YAML block between lse-change-manifest markers on every PR edit.
+  Canonical LSE PR change manifest template.
+  Note: Automated CI manifest validation runs once pr-metadata-check.yml is enabled with
+  pull_request types including `edited`; this repository's ci.yml currently enforces slug,
+  catalog-info.yaml, Maven verify, Gitleaks, and CycloneDX SBOM checks.
   See lse-app-core/docs/adr/ADR-008-runtime-config-and-feature-flags.md for config/flag rules.
   Delete optional entries you do not use (or keep runtime_config: [] and feature_flags: []).
 -->
