@@ -1,5 +1,8 @@
 package com.lse.core.messaging;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +27,8 @@ public final class KafkaEventPublisher implements EventPublisher, AutoCloseable 
   public static final int DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
   public static final int DEFAULT_LINGER_MS = 5;
   public static final int DEFAULT_DELIVERY_TIMEOUT_MS = 10_000;
+
+  private static final ObjectMapper HEADERS_MAPPER = new ObjectMapper();
 
   private final Producer<String, byte[]> producer;
   private final String topic;
@@ -105,7 +110,42 @@ public final class KafkaEventPublisher implements EventPublisher, AutoCloseable 
       headers.add(
           "ce_organizationid", event.organizationId().toString().getBytes(StandardCharsets.UTF_8));
     }
+    addTraceHeaders(record, event.headersJson());
     producer.send(record).get();
+  }
+
+  private static void addTraceHeaders(ProducerRecord<String, byte[]> record, String headersJson) {
+    JsonNode metadata;
+    try {
+      metadata = HEADERS_MAPPER.readTree(headersJson);
+    } catch (JsonProcessingException e) {
+      throw new IllegalArgumentException("Invalid outbox headers JSON", e);
+    }
+    if (metadata == null || !metadata.isObject()) {
+      throw new IllegalArgumentException("Outbox headers JSON must be an object");
+    }
+
+    addHeader(record, metadata, "traceparent", "traceparent");
+    addHeader(record, metadata, "X-Correlation-Id", "X-Correlation-Id", "correlationId");
+  }
+
+  private static void addHeader(
+      ProducerRecord<String, byte[]> record, JsonNode metadata, String kafkaName, String... names) {
+    var fields = metadata.fields();
+    while (fields.hasNext()) {
+      var field = fields.next();
+      boolean matches = false;
+      for (String name : names) {
+        if (field.getKey().equalsIgnoreCase(name)) {
+          matches = true;
+          break;
+        }
+      }
+      if (matches && field.getValue().isTextual() && !field.getValue().asText().isBlank()) {
+        record.headers().add(kafkaName, field.getValue().asText().getBytes(StandardCharsets.UTF_8));
+        return;
+      }
+    }
   }
 
   @Override
