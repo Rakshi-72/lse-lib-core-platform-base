@@ -9,6 +9,12 @@
       "hostType": "maven",
       "username": "Rakshi-72",
       "password": "{{ secrets.LSE_GITHUB_PACKAGES_READ_TOKEN }}"
+    },
+    {
+      "matchHost": "https://maven.pkg.github.com/Rakshi-72/",
+      "hostType": "maven",
+      "username": "Rakshi-72",
+      "password": "{{ secrets.LSE_GITHUB_PACKAGES_READ_TOKEN }}"
     }
   ]
 }
