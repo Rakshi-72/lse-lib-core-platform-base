@@ -130,7 +130,7 @@ class OutboxInboxTest {
               "booking-123",
               "com.lse.booking.created.v1",
               "{\"bookingId\":\"booking-123\"}",
-              "{}",
+              "{\"traceparent\":\"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\",\"X-Correlation-Id\":\"corr-1\"}",
               ORG_A,
               T0,
               0);
