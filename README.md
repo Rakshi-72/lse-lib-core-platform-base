@@ -15,7 +15,7 @@ Shared technical starter and testkit for `core` microservices (`LSE-20`, `ADR-00
 
 ### Prerequisites
 - **Java 25** and **Docker** (for Testcontainers PostgreSQL & Kafka integration tests).
-- **Maven GitHub Packages auth:** configure a `<server>` with `<id>github</id>` in `~/.m2/settings.xml` (outside the repository) using a GitHub token with `read:packages` scope so Maven can resolve `com.lse:lse-service-parent:0.1.3` from `Rakshi-72/lse-plat-core`.
+- **Maven GitHub Packages auth:** configure a `<server>` with `<id>github</id>` in `~/.m2/settings.xml` (outside the repository) using a GitHub token with `read:packages` scope so Maven can resolve the platform parent from `Rakshi-72/lse-plat-core`.
 
 ```bash
 ./mvnw -B verify
