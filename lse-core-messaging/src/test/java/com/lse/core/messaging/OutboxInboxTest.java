@@ -175,8 +175,7 @@ class OutboxInboxTest {
                     rec.headers().lastHeader("ce_organizationid").value(), StandardCharsets.UTF_8))
             .isEqualTo(ORG_A.toString());
         assertThat(
-                new String(
-                    rec.headers().lastHeader("traceparent").value(), StandardCharsets.UTF_8))
+                new String(rec.headers().lastHeader("traceparent").value(), StandardCharsets.UTF_8))
             .isEqualTo("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
         assertThat(
                 new String(
