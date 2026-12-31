@@ -95,6 +95,9 @@ class OutboxInboxTest {
     org.assertj.core.api.Assertions.assertThatThrownBy(() ->
             CloudEventEnvelope.of(eventId, "/bookings", " ", T0, "b-1", ORG_A, null, null, data))
         .isInstanceOf(IllegalArgumentException.class);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> new KafkaEventPublisher("localhost:9092", "lse.test.v1", "bad source"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

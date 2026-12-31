@@ -64,6 +64,7 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
   private static final String PROP_SCOPE = "lse.idempotency.scope";
   private static final String PROP_HASH = "lse.idempotency.hash";
   private static final String PROP_REPLAY = "lse.idempotency.replayed";
+  private static final String PROP_RECORDING = "lse.idempotency.recording";
 
   private final IdempotencyEvaluator evaluator;
   private final ObjectMapper objectMapper;
@@ -150,7 +151,8 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
   @Override
   public void filter(
       ContainerRequestContext requestContext, ContainerResponseContext responseContext) {
-    if (Boolean.TRUE.equals(requestContext.getProperty(PROP_REPLAY))) {
+    if (Boolean.TRUE.equals(requestContext.getProperty(PROP_REPLAY))
+        || Boolean.TRUE.equals(requestContext.getProperty(PROP_RECORDING))) {
       return;
     }
     Object scopeObj = requestContext.getProperty(PROP_SCOPE);
@@ -163,6 +165,10 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       evaluator.release(scope, hash);
       return;
     }
+    // Mark recording before serialization/storage so a failure here keeps the claim reserved
+    // instead of letting a 500 error re-enter the filter and trigger release() for a completed
+    // command.
+    requestContext.setProperty(PROP_RECORDING, Boolean.TRUE);
     String contentType =
         responseContext.getMediaType() != null
             ? responseContext.getMediaType().toString()

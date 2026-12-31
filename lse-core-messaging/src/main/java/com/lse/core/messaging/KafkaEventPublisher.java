@@ -30,11 +30,17 @@ public final class KafkaEventPublisher implements EventPublisher, AutoCloseable 
   private final String source;
 
   public KafkaEventPublisher(String bootstrapServers, String topic) {
-    this(createIdempotentProducer(bootstrapServers), topic, DEFAULT_SOURCE);
+    this(bootstrapServers, topic, DEFAULT_SOURCE);
   }
 
   public KafkaEventPublisher(String bootstrapServers, String topic, String source) {
-    this(createIdempotentProducer(bootstrapServers), topic, source);
+    this(
+        createIdempotentProducer(
+            Objects.requireNonNull(bootstrapServers, "bootstrapServers must not be null"),
+            Objects.requireNonNull(topic, "topic must not be null"),
+            validateSource(source)),
+        topic,
+        source);
   }
 
   public KafkaEventPublisher(Producer<String, byte[]> producer, String topic) {
@@ -60,8 +66,11 @@ public final class KafkaEventPublisher implements EventPublisher, AutoCloseable 
     return source;
   }
 
-  private static Producer<String, byte[]> createIdempotentProducer(String bootstrapServers) {
+  private static Producer<String, byte[]> createIdempotentProducer(
+      String bootstrapServers, String topic, String source) {
     Objects.requireNonNull(bootstrapServers, "bootstrapServers must not be null");
+    Objects.requireNonNull(topic, "topic must not be null");
+    validateSource(source);
     Properties props = new Properties();
     props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
     props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
