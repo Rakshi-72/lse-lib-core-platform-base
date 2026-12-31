@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.lse</groupId>
+        <artifactId>lse-service-parent</artifactId>
+        <version>0.1.3</version>
+        <relativePath/>
+    </parent>
+
+    <artifactId>lse-lib-core-platform-base</artifactId>
+    <version>0.1.0</version>
+    <packaging>pom</packaging>
+
+    <name>LetsScheduleEventz Core Platform Base</name>
+    <description>Shared technical primitives, Quarkus starter, Outbox/Inbox messaging &amp; Testkit for core microservices (LSE-20).</description>
+
+    <modules>
+        <module>lse-core-kernel</module>
+        <module>lse-core-quarkus</module>
+        <module>lse-core-messaging</module>
+        <module>lse-core-testkit</module>
+    </modules>
+
+    <repositories>
+        <repository>
+            <id>github</id>
+            <name>GitHub Packages (Rakshi-72/lse-plat-core)</name>
+            <url>https://maven.pkg.github.com/Rakshi-72/lse-plat-core</url>
+        </repository>
+    </repositories>
+
+    <distributionManagement>
+        <repository>
+            <id>github</id>
+            <name>GitHub Packages (Rakshi-72/lse-lib-core-platform-base)</name>
+            <url>https://maven.pkg.github.com/Rakshi-72/lse-lib-core-platform-base</url>
+        </repository>
+    </distributionManagement>
+
+    <properties>
+        <lse.platform.base.version>0.1.0</lse.platform.base.version>
+        <lse.assertj.version>3.27.7</lse.assertj.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.lse</groupId>
+                <artifactId>lse-core-kernel</artifactId>
+                <version>${lse.platform.base.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.lse</groupId>
+                <artifactId>lse-core-quarkus</artifactId>
+                <version>${lse.platform.base.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.lse</groupId>
+                <artifactId>lse-core-messaging</artifactId>
+                <version>${lse.platform.base.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.lse</groupId>
+                <artifactId>lse-core-testkit</artifactId>
+                <version>${lse.platform.base.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.assertj</groupId>
+                <artifactId>assertj-core</artifactId>
+                <version>${lse.assertj.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

@@ -1,0 +1,113 @@
+package com.lse.core.quarkus;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.lse.core.kernel.ActorContext;
+import com.lse.core.kernel.CoreErrorCode;
+import com.lse.core.kernel.IdempotencyDecision;
+import com.lse.core.kernel.IdempotencyKeyScope;
+import com.lse.core.kernel.LseClock;
+import com.lse.core.kernel.PayloadHasher;
+import com.lse.core.kernel.ProblemDetail;
+import com.lse.core.kernel.Role;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+class QuarkusPrimitivesTest {
+
+  private static final Instant T0 = Instant.parse("2026-12-31T10:00:00Z");
+  private static final UUID ORG_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
+  private static final UUID ORG_B = UUID.fromString("33333333-3333-3333-3333-333333333333");
+  private static final UUID USER_1 = UUID.fromString("22222222-2222-2222-2222-222222222222");
+
+  @Test
+  void idempotencyEvaluatorHandlesProceedReplayConflictTenantIsolationAndExpiry() {
+    Clock clock = LseClock.fixed(T0);
+    InMemoryIdempotencyStore store = new InMemoryIdempotencyStore(clock);
+    IdempotencyEvaluator evaluator =
+        new IdempotencyEvaluator(store, clock, IdempotencyStore.DEFAULT_TTL);
+
+    assertThatThrownBy(() -> new IdempotencyEvaluator(store, clock, Duration.ofHours(23)))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    IdempotencyKeyScope scopeA =
+        new IdempotencyKeyScope(ORG_A, USER_1.toString(), "POST /v1/holds", "idem-1");
+    IdempotencyKeyScope scopeB =
+        new IdempotencyKeyScope(ORG_B, USER_1.toString(), "POST /v1/holds", "idem-1");
+    String hash1 = PayloadHasher.sha256Hex("{\"qty\":2}");
+    String hash2 = PayloadHasher.sha256Hex("{\"qty\":3}");
+
+    assertThat(evaluator.evaluate(scopeA, hash1)).isInstanceOf(IdempotencyDecision.Proceed.class);
+    evaluator.recordResponse(scopeA, hash1, 201, "{\"holdId\":\"h1\"}", "application/json");
+
+    // Same key + same payload replays identically
+    assertThat(evaluator.evaluate(scopeA, hash1))
+        .isEqualTo(new IdempotencyDecision.Replay(201, "{\"holdId\":\"h1\"}", "application/json"));
+
+    // Same key + different payload rejects with Conflict (409)
+    assertThat(evaluator.evaluate(scopeA, hash2)).isInstanceOf(IdempotencyDecision.Conflict.class);
+
+    // Different tenant with same key stays isolated
+    assertThat(evaluator.evaluate(scopeB, hash2)).isInstanceOf(IdempotencyDecision.Proceed.class);
+
+    // After 24h TTL expires, key may proceed again
+    InMemoryIdempotencyStore expiredStore =
+        new InMemoryIdempotencyStore(LseClock.fixed(T0.plus(Duration.ofHours(25))));
+    expiredStore.save(scopeA, store.find(scopeA).orElseThrow());
+    assertThat(expiredStore.find(scopeA)).isEmpty();
+  }
+
+  @Test
+  void actorContextHeadersRoundTripAndRejectExpiredSupportGrants() {
+    ActorContext.TenantActor tenant =
+        new ActorContext.TenantActor(ORG_A, USER_1, Set.of(Role.OWNER, Role.FINANCE));
+    assertThat(ActorContextHeaders.fromHeaders(ActorContextHeaders.toHeaders(tenant), T0))
+        .isEqualTo(tenant);
+
+    ActorContext.ConsumerActor consumer = new ActorContext.ConsumerActor(USER_1);
+    assertThat(ActorContextHeaders.fromHeaders(ActorContextHeaders.toHeaders(consumer), T0))
+        .isEqualTo(consumer);
+
+    ActorContext.PlatformSupportActor support =
+        new ActorContext.PlatformSupportActor(USER_1, ORG_A, "INC-7", T0.plusSeconds(300));
+    Map<String, String> supportHeaders = ActorContextHeaders.toHeaders(support);
+    assertThat(ActorContextHeaders.fromHeaders(supportHeaders, T0)).isEqualTo(support);
+    assertThatThrownBy(() -> ActorContextHeaders.fromHeaders(supportHeaders, T0.plusSeconds(301)))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
+
+    ActorContext.SystemJob job = new ActorContext.SystemJob("relay-prune");
+    assertThat(ActorContextHeaders.fromHeaders(ActorContextHeaders.toHeaders(job), T0))
+        .isEqualTo(job);
+
+    assertThatThrownBy(
+            () -> ActorContextHeaders.fromHeaders(Map.of("X-LSE-Actor-Type", "unknown"), T0))
+        .isInstanceOf(ProblemDetailException.class);
+  }
+
+  @Test
+  void correlationIdAndProblemDetailMapperWorkCleanly() {
+    String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    assertThat(CorrelationIdFilter.extractTraceId(traceparent))
+        .isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
+    assertThat(CorrelationIdFilter.resolveCorrelationId("req-99", traceparent)).isEqualTo("req-99");
+    assertThat(CorrelationIdFilter.resolveCorrelationId(null, traceparent))
+        .isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
+    assertThat(CorrelationIdFilter.resolveCorrelationId(null, "invalid")).isNotBlank();
+
+    ProblemDetailExceptionMapper mapper = new ProblemDetailExceptionMapper();
+    var resp =
+        mapper.toResponse(new ProblemDetailException(CoreErrorCode.VALIDATION_FAILED, "bad field"));
+    assertThat(resp.getStatus()).isEqualTo(400);
+    assertThat(resp.getMediaType().toString()).isEqualTo(ProblemDetail.MEDIA_TYPE);
+    assertThat(resp.getEntity()).isInstanceOf(ProblemDetail.class);
+    assertThat(((ProblemDetail) resp.getEntity()).code()).isEqualTo("VALIDATION_FAILED");
+  }
+}
