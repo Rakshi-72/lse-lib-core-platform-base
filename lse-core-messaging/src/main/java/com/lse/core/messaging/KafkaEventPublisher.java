@@ -28,6 +28,8 @@ public final class KafkaEventPublisher implements EventPublisher, AutoCloseable 
   public static final int DEFAULT_LINGER_MS = 5;
   public static final int DEFAULT_DELIVERY_TIMEOUT_MS = 10_000;
 
+  private static final ObjectMapper HEADERS_MAPPER = new ObjectMapper();
+
   private final Producer<String, byte[]> producer;
   private final String topic;
   private final String source;
