@@ -7,6 +7,10 @@ on:
     branches: [main]
     tags: ["v*"]
 
+permissions:
+  contents: write
+  packages: write
+
 jobs:
   ci:
     uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.3
