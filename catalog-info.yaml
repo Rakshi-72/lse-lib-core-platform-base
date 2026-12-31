@@ -1,0 +1,19 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: lse-lib-core-platform-base
+  description: Shared technical primitives, Quarkus starter, Outbox/Inbox messaging & Testkit for core microservices (ADR-003, ADR-006).
+  annotations:
+    github.com/project-slug: Rakshi-72/lse-lib-core-platform-base
+    lse.io/app: lse
+    lse.io/component: platform
+    lse.io/kind: lib
+    lse.io/layer: core
+    lse.io/visibility: internal
+    lse.io/database: none
+    lse.io/linear-issue: LSE-20
+spec:
+  type: library
+  lifecycle: experimental
+  owner: platform
+  system: letsscheduleeventz

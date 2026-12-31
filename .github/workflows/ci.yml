@@ -1,0 +1,21 @@
+name: Library CI & Release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  ci:
+    uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.3
+    with:
+      artifact-name: lse-lib-core-platform-base
+      java-version: "25"
+      # Disabled until lib-release.yml supports multi-module <parent><version> bumping.
+      auto-release: false
