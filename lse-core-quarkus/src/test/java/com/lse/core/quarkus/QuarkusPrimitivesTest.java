@@ -207,6 +207,11 @@ class QuarkusPrimitivesTest {
         .extracting(e -> ((ProblemDetailException) e).errorCode())
         .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
 
+    assertThatThrownBy(() -> resolver.resolve(securityContext(USER_1.toString(), "Basic"), null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+
     assertThatThrownBy(() -> resolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
         .isInstanceOf(ProblemDetailException.class)
         .extracting(e -> ((ProblemDetailException) e).errorCode())
@@ -232,6 +237,10 @@ class QuarkusPrimitivesTest {
   }
 
   private static SecurityContext securityContext(String subject) {
+    return securityContext(subject, "Bearer");
+  }
+
+  private static SecurityContext securityContext(String subject, String scheme) {
     return new SecurityContext() {
       @Override
       public Principal getUserPrincipal() {
@@ -250,7 +259,7 @@ class QuarkusPrimitivesTest {
 
       @Override
       public String getAuthenticationScheme() {
-        return "Bearer";
+        return scheme;
       }
     };
   }
