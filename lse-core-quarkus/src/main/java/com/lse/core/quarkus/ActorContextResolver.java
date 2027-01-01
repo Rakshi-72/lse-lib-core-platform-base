@@ -70,11 +70,10 @@ public final class ActorContextResolver {
         membershipResolver
             .findActiveRoles(principalId, organizationId)
             .filter(found -> found != null && !found.isEmpty())
-            .orElseThrow(
-                () ->
-                    new ProblemDetailException(
-                        CoreErrorCode.TENANT_ACCESS_DENIED,
-                        "The authenticated principal has no active membership in this tenant"));
+            .orElseThrow(() ->
+                new ProblemDetailException(
+                    CoreErrorCode.TENANT_ACCESS_DENIED,
+                    "The authenticated principal has no active membership in this tenant"));
 
     return new ActorContext.TenantActor(organizationId, principalId, roles);
   }
