@@ -4,6 +4,7 @@ package com.lse.core.kernel;
 public enum Role {
   OWNER,
   ADMIN,
+  MANAGER,
   STAFF,
   FINANCE,
   VIEWER
