@@ -13,12 +13,15 @@ import com.lse.core.kernel.ProblemDetail;
 import com.lse.core.kernel.Role;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.SecurityContext;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.security.Principal;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -165,4 +168,86 @@ class QuarkusPrimitivesTest {
     assertThat(rateLimit.getHeaderString("Retry-After")).isEqualTo("12");
     assertThat(rateLimit.getMediaType().toString()).isEqualTo(ProblemDetail.MEDIA_TYPE);
   }
+
+  @Test
+  void actorContextResolverUsesAuthenticatedSubjectAndVerifiedMembership() {
+    SecurityContext securityContext = securityContext(USER_1.toString());
+    ActorContextResolver resolver =
+        new ActorContextResolver(
+            (principalId, organizationId) -> {
+              assertThat(principalId).isEqualTo(USER_1);
+              assertThat(organizationId).isEqualTo(ORG_A);
+              return Optional.of(Set.of(Role.MANAGER));
+            },
+            principal -> Optional.empty());
+
+    assertThat(resolver.resolve(securityContext, ORG_A.toString()))
+        .isEqualTo(new ActorContext.TenantActor(ORG_A, USER_1, Set.of(Role.MANAGER)));
+    assertThat(resolver.resolve(securityContext, null))
+        .isEqualTo(new ActorContext.ConsumerActor(USER_1));
+  }
+
+  @Test
+  void actorContextResolverRejectsMissingPrincipalAndUnverifiedTenantSelection() {
+    ActorContextResolver resolver =
+        new ActorContextResolver((principalId, organizationId) -> Optional.empty(), principal -> Optional.empty());
+
+    assertThatThrownBy(() -> resolver.resolve(securityContext(null), null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+
+    assertThatThrownBy(() -> resolver.resolve(securityContext("not-a-uuid"), null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+
+    assertThatThrownBy(() -> resolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
+
+    ActorContextResolver withoutMembershipResolver = new ActorContextResolver(null, null);
+    assertThatThrownBy(
+            () -> withoutMembershipResolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
+  }
+
+  @Test
+  void actorContextResolverAllowsOnlyExplicitTrustedActorResolution() {
+    ActorContext.SystemJob job = new ActorContext.SystemJob("tenant-sync");
+    ActorContextResolver resolver =
+        new ActorContextResolver(
+            null,
+            principal -> Optional.of(job));
+
+    assertThat(resolver.resolve(securityContext(USER_1.toString()), null)).isEqualTo(job);
+  }
+
+  private static SecurityContext securityContext(String subject) {
+    return new SecurityContext() {
+      @Override
+      public Principal getUserPrincipal() {
+        return subject == null ? null : () -> subject;
+      }
+
+      @Override
+      public boolean isUserInRole(String role) {
+        return false;
+      }
+
+      @Override
+      public boolean isSecure() {
+        return true;
+      }
+
+      @Override
+      public String getAuthenticationScheme() {
+        return "Bearer";
+      }
+    };
+  }
+
 }
