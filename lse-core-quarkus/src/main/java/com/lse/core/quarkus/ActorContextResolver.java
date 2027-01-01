@@ -5,6 +5,7 @@ import com.lse.core.kernel.CoreErrorCode;
 import com.lse.core.kernel.Role;
 import jakarta.ws.rs.core.SecurityContext;
 import java.security.Principal;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -19,7 +20,7 @@ import java.util.UUID;
  *
  * <p>{@code X-Tenant-Id} is only a selection hint. Tenant access is granted only when the
  * service-provided membership resolver confirms an active membership for that subject and
- * organization. No actor or organization identity is read from X-LSE-* headers.
+ * organization. X-LSE-* headers are considered only by the trusted-service resolver after it authenticates the service principal.
  */
 public final class ActorContextResolver {
 
@@ -36,6 +37,13 @@ public final class ActorContextResolver {
   }
 
   public ActorContext resolve(SecurityContext securityContext, String tenantIdHint) {
+    return resolve(securityContext, tenantIdHint, Map.of());
+  }
+
+  public ActorContext resolve(
+      SecurityContext securityContext,
+      String tenantIdHint,
+      Map<String, String> propagatedActorHeaders) {
     if (securityContext == null) {
       throw invalidActor("Authenticated security context is missing");
     }
@@ -45,7 +53,8 @@ public final class ActorContextResolver {
     }
 
     if (trustedActorResolver != null) {
-      Optional<ActorContext> trustedActor = trustedActorResolver.resolve(principal);
+      Optional<ActorContext> trustedActor =
+          trustedActorResolver.resolve(principal, Map.copyOf(propagatedActorHeaders));
       if (trustedActor.isPresent()) {
         return Objects.requireNonNull(trustedActor.get(), "trusted actor must not be null");
       }
