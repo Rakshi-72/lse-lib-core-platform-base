@@ -15,7 +15,7 @@ Shared technical starter and testkit for `core` microservices (`LSE-20`, `ADR-00
 
 Consuming services must configure Quarkus OIDC against the Keycloak realm and validate token signature, issuer, audience, and time claims before the JAX-RS security context is populated. User identity is the UUID-valued JWT `sub`; the library does not trust identity claims or actor headers supplied by the request.
 
-- `ActorContextResolver` reads the authenticated bearer principal from `SecurityContext`.
+- `ActorContextResolver` reads the authenticated principal from `SecurityContext` (OIDC code-flow or bearer-token flow).
 - `X-Tenant-Id` is only a tenant-selection hint. A service-provided `TenantMembershipResolver` must verify an active membership for `(principalId, organizationId)` against `tenant-service` (the `GET /v1/principals/me/memberships` contract from LSE-24) or an event-invalidated cache. The resulting active roles form the `TenantActor`.
 - A service may provide `TrustedActorContextResolver` for service-account calls and JIT `PlatformSupportActor` identities. It must first authenticate/authorize the service principal from the verified token, then validate any propagated `X-LSE-*` actor context. Those headers alone never establish trust.
 - Unauthenticated mutating requests fail closed. They do not receive a shared `anonymous` idempotency scope.
