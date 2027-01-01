@@ -2,12 +2,14 @@ package com.lse.core.quarkus;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lse.core.kernel.ActorContext;
 import com.lse.core.kernel.CoreErrorCode;
 import com.lse.core.kernel.IdempotencyDecision;
 import com.lse.core.kernel.IdempotencyKeyScope;
 import com.lse.core.kernel.PayloadHasher;
 import com.lse.core.kernel.ProblemDetail;
 import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -28,13 +30,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * Enforces {@code Idempotency-Key} on {@code POST}/{@code PUT}/{@code PATCH}/{@code DELETE} unless
  * the method or resource class is annotated with {@link NonIdempotent} (ADR-006).
  *
- * <p>Requires an {@link IdempotencyStore} CDI bean supplied by the consuming service.
+ * <p>Requires an {@link IdempotencyStore} CDI bean supplied by the consuming service. Actor
+ * identity comes from the authenticated JAX-RS security context; tenant selection is validated
+ * through {@link TenantMembershipResolver}. Unauthenticated mutating requests fail closed rather
+ * than sharing an anonymous idempotency scope.
  */
 @Provider
 @Priority(Priorities.USER)
@@ -71,6 +75,9 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
 
   @Context ResourceInfo resourceInfo;
 
+  @Inject Instance<TenantMembershipResolver> membershipResolvers;
+  @Inject Instance<TrustedActorContextResolver> trustedActorResolvers;
+
   @Inject
   public IdempotencyKeyFilter(IdempotencyEvaluator evaluator, ObjectMapper objectMapper) {
     this.evaluator = evaluator;
@@ -99,17 +106,29 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       return;
     }
 
+    ActorContext actor =
+        new ActorContextResolver(
+                membershipResolvers != null && membershipResolvers.isResolvable()
+                    ? membershipResolvers.get()
+                    : null,
+                trustedActorResolvers != null && trustedActorResolvers.isResolvable()
+                    ? trustedActorResolvers.get()
+                    : null)
+            .resolve(
+                requestContext.getSecurityContext(),
+                requestContext.getHeaderString(ActorContextResolver.TENANT_ID_HEADER),
+                captureActorHeaders(requestContext));
+
     byte[] bodyBytes = requestContext.getEntityStream().readAllBytes();
     requestContext.setEntityStream(new ByteArrayInputStream(bodyBytes));
     String payloadHash = PayloadHasher.sha256Hex(bodyBytes);
 
-    UUID orgId = tryParseUuid(requestContext.getHeaderString(ActorContextHeaders.HEADER_ORG_ID));
-    String principalId = requestContext.getHeaderString(ActorContextHeaders.HEADER_ACTOR_ID);
-    if (principalId == null || principalId.isBlank()) {
-      principalId = "anonymous";
-    }
     IdempotencyKeyScope scope =
-        new IdempotencyKeyScope(orgId, principalId, method + " /" + path, key);
+        new IdempotencyKeyScope(
+            actor.organizationId().orElse(null),
+            actor.actorType() + ":" + actor.auditActorId(),
+            method + " /" + path,
+            key);
 
     IdempotencyDecision decision = evaluator.evaluate(scope, payloadHash);
     switch (decision) {
@@ -188,6 +207,24 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
         requestContext.getHeaderString(CorrelationIdFilter.TRACEPARENT_HEADER));
   }
 
+  private static Map<String, String> captureActorHeaders(ContainerRequestContext requestContext) {
+    Map<String, String> headers = new LinkedHashMap<>();
+    for (String name :
+        List.of(
+            ActorContextHeaders.HEADER_ACTOR_TYPE,
+            ActorContextHeaders.HEADER_ACTOR_ID,
+            ActorContextHeaders.HEADER_ORG_ID,
+            ActorContextHeaders.HEADER_ROLES,
+            ActorContextHeaders.HEADER_SUPPORT_TICKET,
+            ActorContextHeaders.HEADER_SUPPORT_EXPIRES)) {
+      String value = requestContext.getHeaderString(name);
+      if (value != null) {
+        headers.put(name, value);
+      }
+    }
+    return Map.copyOf(headers);
+  }
+
   private static Map<String, List<String>> captureReplayableHeaders(
       ContainerResponseContext responseContext) {
     Map<String, List<String>> captured = new LinkedHashMap<>();
@@ -233,17 +270,6 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       return objectMapper.writeValueAsBytes(entity);
     } catch (JsonProcessingException e) {
       throw new IllegalStateException("Failed to serialize idempotent response body", e);
-    }
-  }
-
-  private static UUID tryParseUuid(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return null;
-    }
-    try {
-      return UUID.fromString(raw.trim());
-    } catch (IllegalArgumentException e) {
-      return null;
     }
   }
 

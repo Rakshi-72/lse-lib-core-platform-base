@@ -12,15 +12,23 @@ import com.lse.core.kernel.PayloadHasher;
 import com.lse.core.kernel.ProblemDetail;
 import com.lse.core.kernel.Role;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.SecurityContext;
+import jakarta.ws.rs.core.UriInfo;
+import java.io.ByteArrayInputStream;
+import java.lang.reflect.Proxy;
+import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class QuarkusPrimitivesTest {
@@ -164,5 +172,232 @@ class QuarkusPrimitivesTest {
     assertThat(rateLimit.getStatus()).isEqualTo(429);
     assertThat(rateLimit.getHeaderString("Retry-After")).isEqualTo("12");
     assertThat(rateLimit.getMediaType().toString()).isEqualTo(ProblemDetail.MEDIA_TYPE);
+  }
+
+  @Test
+  void actorContextResolverUsesAuthenticatedSubjectAndVerifiedMembership() {
+    SecurityContext securityContext = securityContext(USER_1.toString());
+    ActorContextResolver resolver =
+        new ActorContextResolver(
+            (principalId, organizationId) -> {
+              assertThat(principalId).isEqualTo(USER_1);
+              assertThat(organizationId).isEqualTo(ORG_A);
+              return Optional.of(Set.of(Role.MANAGER));
+            },
+            (principal, headers) -> Optional.empty());
+
+    assertThat(resolver.resolve(securityContext, ORG_A.toString()))
+        .isEqualTo(new ActorContext.TenantActor(ORG_A, USER_1, Set.of(Role.MANAGER)));
+    assertThat(resolver.resolve(securityContext, null))
+        .isEqualTo(new ActorContext.ConsumerActor(USER_1));
+  }
+
+  @Test
+  void actorContextResolverRejectsMissingPrincipalAndUnverifiedTenantSelection() {
+    ActorContextResolver resolver =
+        new ActorContextResolver(
+            (principalId, organizationId) -> Optional.empty(),
+            (principal, headers) -> Optional.empty());
+
+    assertThatThrownBy(() -> resolver.resolve(securityContext(null), null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+
+    assertThatThrownBy(() -> resolver.resolve(securityContext("not-a-uuid"), null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+
+    assertThatThrownBy(() -> resolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
+
+    ActorContextResolver withoutMembershipResolver = new ActorContextResolver(null, null);
+    assertThatThrownBy(() ->
+            withoutMembershipResolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
+  }
+
+  @Test
+  void actorContextResolverAllowsOnlyExplicitTrustedActorResolution() {
+    ActorContext.SystemJob job = new ActorContext.SystemJob("tenant-sync");
+    Map<String, String> propagatedHeaders =
+        Map.of(
+            ActorContextHeaders.HEADER_ACTOR_TYPE, "system_job",
+            ActorContextHeaders.HEADER_ACTOR_ID, "tenant-sync");
+    ActorContextResolver resolver =
+        new ActorContextResolver(
+            null,
+            (principal, headers) -> {
+              assertThat(headers).isEqualTo(propagatedHeaders);
+              return Optional.of(job);
+            });
+    assertThat(resolver.resolve(securityContext(USER_1.toString()), null, propagatedHeaders))
+        .isEqualTo(job);
+  }
+
+  private static SecurityContext securityContext(String subject) {
+    return new SecurityContext() {
+      @Override
+      public Principal getUserPrincipal() {
+        return subject == null ? null : () -> subject;
+      }
+
+      @Override
+      public boolean isUserInRole(String role) {
+        return false;
+      }
+
+      @Override
+      public boolean isSecure() {
+        return true;
+      }
+
+      @Override
+      public String getAuthenticationScheme() {
+        return "OIDC";
+      }
+    };
+  }
+
+  @Test
+  void idempotencyFilterIgnoresSpoofedActorHeaders() throws Exception {
+    Clock clock = LseClock.fixed(T0);
+    IdempotencyEvaluator evaluator =
+        new IdempotencyEvaluator(
+            new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
+    IdempotencyKeyFilter filter =
+        new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
+    SecurityContext authenticatedUser = securityContext(USER_1.toString());
+    byte[] body = "{amount:100}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+    AtomicReference<Response> firstAbort = new AtomicReference<>();
+    filter.filter(
+        requestContext(
+            authenticatedUser,
+            Map.of(
+                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER,
+                "same-key",
+                ActorContextHeaders.HEADER_ACTOR_TYPE,
+                "tenant",
+                ActorContextHeaders.HEADER_ACTOR_ID,
+                USER_1.toString(),
+                ActorContextHeaders.HEADER_ORG_ID,
+                ORG_A.toString()),
+            body,
+            firstAbort));
+    assertThat(firstAbort.get()).isNull();
+
+    AtomicReference<Response> secondAbort = new AtomicReference<>();
+    filter.filter(
+        requestContext(
+            authenticatedUser,
+            Map.of(
+                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER,
+                "same-key",
+                ActorContextHeaders.HEADER_ACTOR_TYPE,
+                "tenant",
+                ActorContextHeaders.HEADER_ACTOR_ID,
+                USER_1.toString(),
+                ActorContextHeaders.HEADER_ORG_ID,
+                ORG_B.toString()),
+            body,
+            secondAbort));
+
+    // Changing forged X-LSE-* identity headers cannot create a different idempotency scope.
+    assertThat(secondAbort.get()).isNotNull();
+    assertThat(secondAbort.get().getStatus()).isEqualTo(409);
+  }
+
+  @Test
+  void actorContextResolverRejectsNonUuidPrincipalAndHandlesNullHeaders() {
+    ActorContextResolver resolver =
+        new ActorContextResolver(null, (principal, headers) -> Optional.empty());
+
+    // Simulates default Quarkus OIDC principal lookup (preferred_username) when principal-claim=sub
+    // is omitted.
+    assertThatThrownBy(() -> resolver.resolve(securityContext("alice"), null, null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+  }
+
+  @Test
+  void idempotencyFilterRejectsUnauthenticatedRequestsBeforeReadingBody() {
+    Clock clock = LseClock.fixed(T0);
+    IdempotencyEvaluator evaluator =
+        new IdempotencyEvaluator(
+            new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
+    IdempotencyKeyFilter filter =
+        new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
+    ContainerRequestContext unauthenticated =
+        (ContainerRequestContext)
+            Proxy.newProxyInstance(
+                ContainerRequestContext.class.getClassLoader(),
+                new Class<?>[] {ContainerRequestContext.class},
+                (proxy, method, args) ->
+                    switch (method.getName()) {
+                      case "getMethod" -> "POST";
+                      case "getUriInfo" ->
+                          Proxy.newProxyInstance(
+                              UriInfo.class.getClassLoader(),
+                              new Class<?>[] {UriInfo.class},
+                              (uriProxy, uriMethod, uriArgs) ->
+                                  uriMethod.getName().equals("getPath") ? "v1/test" : null);
+                      case "getHeaderString" ->
+                          IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER.equalsIgnoreCase(
+                                  (String) args[0])
+                              ? "same-key"
+                              : null;
+                      case "getEntityStream" ->
+                          throw new AssertionError(
+                              "Must not buffer request body for unauthenticated request");
+                      case "getSecurityContext" -> securityContext(null);
+                      default -> null;
+                    });
+
+    assertThatThrownBy(() -> filter.filter(unauthenticated))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+  }
+
+  private static ContainerRequestContext requestContext(
+      SecurityContext securityContext,
+      Map<String, String> headers,
+      byte[] body,
+      AtomicReference<Response> aborted) {
+    return (ContainerRequestContext)
+        Proxy.newProxyInstance(
+            ContainerRequestContext.class.getClassLoader(),
+            new Class<?>[] {ContainerRequestContext.class},
+            (proxy, method, args) -> {
+              return switch (method.getName()) {
+                case "getMethod" -> "POST";
+                case "getUriInfo" ->
+                    Proxy.newProxyInstance(
+                        UriInfo.class.getClassLoader(),
+                        new Class<?>[] {UriInfo.class},
+                        (uriProxy, uriMethod, uriArgs) ->
+                            uriMethod.getName().equals("getPath") ? "v1/test" : null);
+                case "getHeaderString" ->
+                    headers.entrySet().stream()
+                        .filter(entry -> entry.getKey().equalsIgnoreCase((String) args[0]))
+                        .map(Map.Entry::getValue)
+                        .findFirst()
+                        .orElse(null);
+                case "getEntityStream" -> new ByteArrayInputStream(body);
+                case "getSecurityContext" -> securityContext;
+                case "abortWith" -> {
+                  aborted.set((Response) args[0]);
+                  yield null;
+                }
+                default -> null;
+              };
+            });
   }
 }
