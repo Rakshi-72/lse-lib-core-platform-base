@@ -184,7 +184,7 @@ class QuarkusPrimitivesTest {
               assertThat(organizationId).isEqualTo(ORG_A);
               return Optional.of(Set.of(Role.MANAGER));
             },
-            principal -> Optional.empty());
+            (principal, headers) -> Optional.empty());
 
     assertThat(resolver.resolve(securityContext, ORG_A.toString()))
         .isEqualTo(new ActorContext.TenantActor(ORG_A, USER_1, Set.of(Role.MANAGER)));
@@ -230,9 +230,14 @@ class QuarkusPrimitivesTest {
   void actorContextResolverAllowsOnlyExplicitTrustedActorResolution() {
     ActorContext.SystemJob job = new ActorContext.SystemJob("tenant-sync");
     ActorContextResolver resolver =
-        new ActorContextResolver(null, principal -> Optional.of(job));
+        new ActorContextResolver(null, (principal, headers) -> Optional.of(job));
 
-    assertThat(resolver.resolve(securityContext(USER_1.toString()), null)).isEqualTo(job);
+    Map<String, String> propagatedHeaders =
+        Map.of(
+            ActorContextHeaders.HEADER_ACTOR_TYPE, "system_job",
+            ActorContextHeaders.HEADER_ACTOR_ID, "tenant-sync");
+    assertThat(resolver.resolve(securityContext(USER_1.toString()), null, propagatedHeaders))
+        .isEqualTo(job);
   }
 
   private static SecurityContext securityContext(String subject) {
