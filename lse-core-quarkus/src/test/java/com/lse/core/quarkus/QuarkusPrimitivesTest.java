@@ -196,7 +196,7 @@ class QuarkusPrimitivesTest {
   void actorContextResolverRejectsMissingPrincipalAndUnverifiedTenantSelection() {
     ActorContextResolver resolver =
         new ActorContextResolver(
-            (principalId, organizationId) -> Optional.empty(), principal -> Optional.empty());
+            (principalId, organizationId) -> Optional.empty(), (principal, headers) -> Optional.empty());
 
     assertThatThrownBy(() -> resolver.resolve(securityContext(null), null))
         .isInstanceOf(ProblemDetailException.class)
