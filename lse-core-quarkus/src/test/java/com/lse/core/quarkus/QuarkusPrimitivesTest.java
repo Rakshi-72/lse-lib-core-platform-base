@@ -16,6 +16,9 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriInfo;
+import java.io.ByteArrayInputStream;
+import java.lang.reflect.Proxy;
+import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -23,11 +26,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.security.Principal;
-import java.io.ByteArrayInputStream;
 import java.util.Set;
 import java.util.UUID;
-import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -195,7 +195,8 @@ class QuarkusPrimitivesTest {
   @Test
   void actorContextResolverRejectsMissingPrincipalAndUnverifiedTenantSelection() {
     ActorContextResolver resolver =
-        new ActorContextResolver((principalId, organizationId) -> Optional.empty(), principal -> Optional.empty());
+        new ActorContextResolver(
+            (principalId, organizationId) -> Optional.empty(), principal -> Optional.empty());
 
     assertThatThrownBy(() -> resolver.resolve(securityContext(null), null))
         .isInstanceOf(ProblemDetailException.class)
@@ -218,8 +219,8 @@ class QuarkusPrimitivesTest {
         .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
 
     ActorContextResolver withoutMembershipResolver = new ActorContextResolver(null, null);
-    assertThatThrownBy(
-            () -> withoutMembershipResolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
+    assertThatThrownBy(() ->
+            withoutMembershipResolver.resolve(securityContext(USER_1.toString()), ORG_A.toString()))
         .isInstanceOf(ProblemDetailException.class)
         .extracting(e -> ((ProblemDetailException) e).errorCode())
         .isEqualTo(CoreErrorCode.TENANT_ACCESS_DENIED);
@@ -229,9 +230,7 @@ class QuarkusPrimitivesTest {
   void actorContextResolverAllowsOnlyExplicitTrustedActorResolution() {
     ActorContext.SystemJob job = new ActorContext.SystemJob("tenant-sync");
     ActorContextResolver resolver =
-        new ActorContextResolver(
-            null,
-            principal -> Optional.of(job));
+        new ActorContextResolver(null, principal -> Optional.of(job));
 
     assertThat(resolver.resolve(securityContext(USER_1.toString()), null)).isEqualTo(job);
   }
@@ -264,13 +263,14 @@ class QuarkusPrimitivesTest {
     };
   }
 
-
   @Test
   void idempotencyFilterIgnoresSpoofedActorHeaders() throws Exception {
     Clock clock = LseClock.fixed(T0);
     IdempotencyEvaluator evaluator =
-        new IdempotencyEvaluator(new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
-    IdempotencyKeyFilter filter = new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
+        new IdempotencyEvaluator(
+            new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
+    IdempotencyKeyFilter filter =
+        new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
     SecurityContext authenticatedUser = securityContext(USER_1.toString());
     byte[] body = "{amount:100}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
