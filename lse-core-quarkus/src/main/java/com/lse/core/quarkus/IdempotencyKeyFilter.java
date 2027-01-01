@@ -106,10 +106,6 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       return;
     }
 
-    byte[] bodyBytes = requestContext.getEntityStream().readAllBytes();
-    requestContext.setEntityStream(new ByteArrayInputStream(bodyBytes));
-    String payloadHash = PayloadHasher.sha256Hex(bodyBytes);
-
     ActorContext actor =
         new ActorContextResolver(
                 membershipResolvers != null && membershipResolvers.isResolvable()
@@ -122,6 +118,11 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
                 requestContext.getSecurityContext(),
                 requestContext.getHeaderString(ActorContextResolver.TENANT_ID_HEADER),
                 captureActorHeaders(requestContext));
+
+    byte[] bodyBytes = requestContext.getEntityStream().readAllBytes();
+    requestContext.setEntityStream(new ByteArrayInputStream(bodyBytes));
+    String payloadHash = PayloadHasher.sha256Hex(bodyBytes);
+
     IdempotencyKeyScope scope =
         new IdempotencyKeyScope(
             actor.organizationId().orElse(null),

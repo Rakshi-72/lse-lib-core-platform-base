@@ -313,6 +313,59 @@ class QuarkusPrimitivesTest {
     assertThat(secondAbort.get().getStatus()).isEqualTo(409);
   }
 
+  @Test
+  void actorContextResolverRejectsNonUuidPrincipalAndHandlesNullHeaders() {
+    ActorContextResolver resolver =
+        new ActorContextResolver(null, (principal, headers) -> Optional.empty());
+
+    // Simulates default Quarkus OIDC principal lookup (preferred_username) when principal-claim=sub
+    // is omitted.
+    assertThatThrownBy(() -> resolver.resolve(securityContext("alice"), null, null))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+  }
+
+  @Test
+  void idempotencyFilterRejectsUnauthenticatedRequestsBeforeReadingBody() {
+    Clock clock = LseClock.fixed(T0);
+    IdempotencyEvaluator evaluator =
+        new IdempotencyEvaluator(
+            new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
+    IdempotencyKeyFilter filter =
+        new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
+    ContainerRequestContext unauthenticated =
+        (ContainerRequestContext)
+            Proxy.newProxyInstance(
+                ContainerRequestContext.class.getClassLoader(),
+                new Class<?>[] {ContainerRequestContext.class},
+                (proxy, method, args) ->
+                    switch (method.getName()) {
+                      case "getMethod" -> "POST";
+                      case "getUriInfo" ->
+                          Proxy.newProxyInstance(
+                              UriInfo.class.getClassLoader(),
+                              new Class<?>[] {UriInfo.class},
+                              (uriProxy, uriMethod, uriArgs) ->
+                                  uriMethod.getName().equals("getPath") ? "v1/test" : null);
+                      case "getHeaderString" ->
+                          IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER.equalsIgnoreCase(
+                                  (String) args[0])
+                              ? "same-key"
+                              : null;
+                      case "getEntityStream" ->
+                          throw new AssertionError(
+                              "Must not buffer request body for unauthenticated request");
+                      case "getSecurityContext" -> securityContext(null);
+                      default -> null;
+                    });
+
+    assertThatThrownBy(() -> filter.filter(unauthenticated))
+        .isInstanceOf(ProblemDetailException.class)
+        .extracting(e -> ((ProblemDetailException) e).errorCode())
+        .isEqualTo(CoreErrorCode.ACTOR_CONTEXT_INVALID);
+  }
+
   private static ContainerRequestContext requestContext(
       SecurityContext securityContext,
       Map<String, String> headers,

@@ -15,8 +15,10 @@ import java.util.UUID;
  * Resolves actor identity from the authenticated runtime principal and authoritative membership.
  *
  * <p>With Quarkus OIDC configured, the runtime security context is populated only after token
- * signature, issuer, audience and time validation. The principal name is the JWT subject ({@code
- * sub}); it must be a UUID in the LSE identity contract.
+ * signature, issuer, audience and time validation. Consumers must configure {@code
+ * quarkus.oidc.token.principal-claim=sub} because Quarkus OIDC otherwise defaults to {@code upn} or
+ * {@code preferred_username}; the principal name must be the UUID-valued JWT subject ({@code sub})
+ * in the LSE identity contract.
  *
  * <p>{@code X-Tenant-Id} is only a selection hint. Tenant access is granted only when the
  * service-provided membership resolver confirms an active membership for that subject and
@@ -54,8 +56,9 @@ public final class ActorContextResolver {
     }
 
     if (trustedActorResolver != null) {
-      Optional<ActorContext> trustedActor =
-          trustedActorResolver.resolve(principal, Map.copyOf(propagatedActorHeaders));
+      Map<String, String> headersCopy =
+          propagatedActorHeaders == null ? Map.of() : Map.copyOf(propagatedActorHeaders);
+      Optional<ActorContext> trustedActor = trustedActorResolver.resolve(principal, headersCopy);
       if (trustedActor.isPresent()) {
         return Objects.requireNonNull(trustedActor.get(), "trusted actor must not be null");
       }
