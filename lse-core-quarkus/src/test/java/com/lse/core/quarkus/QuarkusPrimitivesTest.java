@@ -12,8 +12,10 @@ import com.lse.core.kernel.PayloadHasher;
 import com.lse.core.kernel.ProblemDetail;
 import com.lse.core.kernel.Role;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
+import jakarta.ws.rs.core.UriInfo;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -22,8 +24,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.security.Principal;
+import java.io.ByteArrayInputStream;
 import java.util.Set;
 import java.util.UUID;
+import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class QuarkusPrimitivesTest {
@@ -248,6 +253,81 @@ class QuarkusPrimitivesTest {
         return "Bearer";
       }
     };
+  }
+
+
+  @Test
+  void idempotencyFilterIgnoresSpoofedActorHeaders() throws Exception {
+    Clock clock = LseClock.fixed(T0);
+    IdempotencyEvaluator evaluator =
+        new IdempotencyEvaluator(new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
+    IdempotencyKeyFilter filter = new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
+    SecurityContext authenticatedUser = securityContext(USER_1.toString());
+    byte[] body = "{\\"amount\\":100}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+    AtomicReference<Response> firstAbort = new AtomicReference<>();
+    filter.filter(
+        requestContext(
+            authenticatedUser,
+            Map.of(
+                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER, "same-key",
+                ActorContextHeaders.HEADER_ACTOR_TYPE, "tenant",
+                ActorContextHeaders.HEADER_ACTOR_ID, USER_1.toString(),
+                ActorContextHeaders.HEADER_ORG_ID, ORG_A.toString()),
+            body,
+            firstAbort));
+    assertThat(firstAbort.get()).isNull();
+
+    AtomicReference<Response> secondAbort = new AtomicReference<>();
+    filter.filter(
+        requestContext(
+            authenticatedUser,
+            Map.of(
+                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER, "same-key",
+                ActorContextHeaders.HEADER_ACTOR_TYPE, "tenant",
+                ActorContextHeaders.HEADER_ACTOR_ID, USER_1.toString(),
+                ActorContextHeaders.HEADER_ORG_ID, ORG_B.toString()),
+            body,
+            secondAbort));
+
+    // Changing forged X-LSE-* identity headers cannot create a different idempotency scope.
+    assertThat(secondAbort.get()).isNotNull();
+    assertThat(secondAbort.get().getStatus()).isEqualTo(409);
+  }
+
+  private static ContainerRequestContext requestContext(
+      SecurityContext securityContext,
+      Map<String, String> headers,
+      byte[] body,
+      AtomicReference<Response> aborted) {
+    return (ContainerRequestContext)
+        Proxy.newProxyInstance(
+            ContainerRequestContext.class.getClassLoader(),
+            new Class<?>[] {ContainerRequestContext.class},
+            (proxy, method, args) -> {
+              return switch (method.getName()) {
+                case "getMethod" -> "POST";
+                case "getUriInfo" ->
+                    Proxy.newProxyInstance(
+                        UriInfo.class.getClassLoader(),
+                        new Class<?>[] {UriInfo.class},
+                        (uriProxy, uriMethod, uriArgs) ->
+                            uriMethod.getName().equals("getPath") ? "v1/test" : null);
+                case "getHeaderString" ->
+                    headers.entrySet().stream()
+                        .filter(entry -> entry.getKey().equalsIgnoreCase((String) args[0]))
+                        .map(Map.Entry::getValue)
+                        .findFirst()
+                        .orElse(null);
+                case "getEntityStream" -> new ByteArrayInputStream(body);
+                case "getSecurityContext" -> securityContext;
+                case "abortWith" -> {
+                  aborted.set((Response) args[0]);
+                  yield null;
+                }
+                default -> null;
+              };
+            });
   }
 
 }
