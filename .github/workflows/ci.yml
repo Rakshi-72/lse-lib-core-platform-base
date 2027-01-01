@@ -16,7 +16,7 @@ jobs:
     concurrency:
       group: lib-release-${{ github.ref }}
       cancel-in-progress: false
-    uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.10
+    uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.11
     with:
       artifact-name: lse-lib-core-platform-base
       java-version: "25"
