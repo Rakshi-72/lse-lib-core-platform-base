@@ -63,8 +63,7 @@ public final class ActorContextResolver {
     UUID organizationId = parseUuid(tenantIdHint, TENANT_ID_HEADER);
     if (membershipResolver == null) {
       throw new ProblemDetailException(
-          CoreErrorCode.TENANT_ACCESS_DENIED,
-          "Tenant membership could not be verified");
+          CoreErrorCode.TENANT_ACCESS_DENIED, "Tenant membership could not be verified");
     }
 
     Set<Role> roles =
