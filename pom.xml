@@ -12,7 +12,7 @@
     </parent>
 
     <artifactId>lse-lib-core-platform-base</artifactId>
-    <version>0.1.5</version>
+    <version>0.1.6</version>
     <packaging>pom</packaging>
 
     <name>LetsScheduleEventz Core Platform Base</name>
@@ -42,7 +42,7 @@
     </distributionManagement>
 
     <properties>
-        <lse.platform.base.version>0.1.5</lse.platform.base.version>
+        <lse.platform.base.version>0.1.6</lse.platform.base.version>
         <lse.assertj.version>3.27.7</lse.assertj.version>
     </properties>
 
