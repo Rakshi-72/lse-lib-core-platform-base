@@ -51,6 +51,10 @@ public final class ActorContextResolver {
       }
     }
 
+    if (!"Bearer".equalsIgnoreCase(securityContext.getAuthenticationScheme())) {
+      throw invalidActor("A verified bearer token is required for user actor resolution");
+    }
+
     UUID principalId = parseUuid(principal.getName(), "JWT sub");
     if (tenantIdHint == null || tenantIdHint.isBlank()) {
       return new ActorContext.ConsumerActor(principalId);
