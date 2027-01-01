@@ -21,5 +21,11 @@ jobs:
       artifact-name: lse-lib-core-platform-base
       java-version: "25"
       # LSE-69: publish coordinated tag-only releases for all library modules.
+      # Recovery: if a tag exists but its GitHub Release is missing, create it with
+      # `gh release create <tag> --generate-notes --title <tag>`; v0.1.8 does not retry
+      # this independently when a rerun computes no version bump (tracked by LSE-70).
+      # If Maven deploy partially publishes artifacts before the tag push, delete those
+      # package versions before retrying. If they cannot be deleted, bump the root
+      # project version and lse.platform.base.version on main past the consumed version.
       auto-release: true
       version-properties: lse.platform.base.version
