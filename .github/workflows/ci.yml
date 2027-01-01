@@ -25,7 +25,9 @@ jobs:
       # `gh release create <tag> --generate-notes --title <tag>`; v0.1.8 does not retry
       # this independently when a rerun computes no version bump (tracked by LSE-70).
       # If Maven deploy partially publishes artifacts before the tag push, delete those
-      # package versions before retrying. If they cannot be deleted, bump the root
-      # project version and lse.platform.base.version on main past the consumed version.
+      # package versions before retrying. If they cannot be deleted, on main align the root
+      # and every module to the consumed version with `./mvnw versions:set -DnewVersion=<consumed-version> -DprocessAllModules=true -DgenerateBackupPoms=false`,
+      # set lse.platform.base.version to the same value with `./mvnw versions:set-property -Dproperty=lse.platform.base.version -DnewVersion=<consumed-version> -DgenerateBackupPoms=false`,
+      # then commit the POM changes before retrying; the next release will bump from that base.
       auto-release: true
       version-properties: lse.platform.base.version
