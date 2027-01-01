@@ -138,8 +138,8 @@ public final class JdbcIdempotencyStore implements IdempotencyStore {
         if (row.isExpired(now)) {
           continue;
         }
-        return row.inProgress()
-            ? new ClaimResult.InProgress(row.payloadHash())
+        return row.inProgress
+            ? new ClaimResult.InProgress(row.payloadHash)
             : new ClaimResult.Existing(row.toRecord(objectMapper));
       }
       throw new IllegalStateException(
@@ -154,7 +154,7 @@ public final class JdbcIdempotencyStore implements IdempotencyStore {
     Objects.requireNonNull(scope, "scope must not be null");
     try (Connection conn = dataSource.getConnection()) {
       return select(conn, scope)
-          .filter(row -> !row.inProgress() && !row.isExpired(clock.instant()))
+          .filter(row -> !row.inProgress && !row.isExpired(clock.instant()))
           .map(row -> row.toRecord(objectMapper));
     } catch (SQLException e) {
       throw new IllegalStateException("Idempotency lookup failed for scope " + scope, e);
@@ -251,14 +251,31 @@ public final class JdbcIdempotencyStore implements IdempotencyStore {
     }
   }
 
-  private record Row(
-      String payloadHash,
-      boolean inProgress,
-      Integer responseStatus,
-      byte[] responseBody,
-      String contentType,
-      String responseHeadersJson,
-      Instant expiresAt) {
+  private static final class Row {
+    private final String payloadHash;
+    private final boolean inProgress;
+    private final Integer responseStatus;
+    private final byte[] responseBody;
+    private final String contentType;
+    private final String responseHeadersJson;
+    private final Instant expiresAt;
+
+    private Row(
+        String payloadHash,
+        boolean inProgress,
+        Integer responseStatus,
+        byte[] responseBody,
+        String contentType,
+        String responseHeadersJson,
+        Instant expiresAt) {
+      this.payloadHash = payloadHash;
+      this.inProgress = inProgress;
+      this.responseStatus = responseStatus;
+      this.responseBody = responseBody;
+      this.contentType = contentType;
+      this.responseHeadersJson = responseHeadersJson;
+      this.expiresAt = expiresAt;
+    }
 
     boolean isExpired(Instant now) {
       return !now.isBefore(expiresAt);

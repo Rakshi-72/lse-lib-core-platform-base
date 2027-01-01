@@ -1,6 +1,7 @@
 package com.lse.core.quarkus;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.lse.core.kernel.IdempotencyKeyScope;
 import com.lse.core.kernel.IdempotencyRecord;
@@ -189,6 +190,66 @@ class JdbcIdempotencyStoreTest {
         .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
     assertThat(store.claim(noOrg, "hash-1", T0.plus(TTL)))
         .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  @Test
+  void constructorRejectsNullAndNonPositiveArguments() {
+    assertThatThrownBy(() -> new JdbcIdempotencyStore(null, clock))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ZERO))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ofMinutes(-1)))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(new JdbcIdempotencyStore(dataSource(), clock)).isNotNull();
+  }
+
+  @Test
+  void findHidesMissingInProgressAndExpiredRecords() {
+    IdempotencyKeyScope scope = scope("key-find");
+    assertThat(store.find(scope)).isEmpty();
+    store.claim(scope, "hash-1", T0.plus(TTL));
+    assertThat(store.find(scope)).isEmpty();
+    store.save(
+        scope,
+        new IdempotencyRecord(
+            "hash-1", 200, new byte[0], null, Map.of(), T0.plus(TTL)));
+    assertThat(store.find(scope)).isPresent();
+    now.set(T0.plus(TTL).plusSeconds(1));
+    assertThat(store.find(scope)).isEmpty();
+  }
+
+  @Test
+  void claimAfterCompletionReturnsExistingRecord() {
+    IdempotencyKeyScope scope = scope("key-existing");
+    store.save(
+        scope,
+        new IdempotencyRecord(
+            "hash-1",
+            201,
+            "{}".getBytes(StandardCharsets.UTF_8),
+            "application/json",
+            Map.of("X-Test", List.of("1")),
+            T0.plus(TTL)));
+    assertThat(store.claim(scope, "hash-2", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Existing.class);
+  }
+
+  @Test
+  void nullArgumentsAreRejected() {
+    IdempotencyKeyScope scope = scope("key-nulls");
+    assertThatThrownBy(() -> store.claim(null, "h", T0)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.claim(scope, null, T0)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.claim(scope, "h", null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.find(null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.save(null, null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.save(scope, null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.release(null, "h")).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.release(scope, null)).isInstanceOf(NullPointerException.class);
   }
 
   private static IdempotencyKeyScope scope(String key) {
