@@ -263,7 +263,7 @@ class QuarkusPrimitivesTest {
         new IdempotencyEvaluator(new InMemoryIdempotencyStore(clock), clock, IdempotencyStore.DEFAULT_TTL);
     IdempotencyKeyFilter filter = new IdempotencyKeyFilter(evaluator, new com.fasterxml.jackson.databind.ObjectMapper());
     SecurityContext authenticatedUser = securityContext(USER_1.toString());
-    byte[] body = "{\\"amount\\":100}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    byte[] body = "{amount:100}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
     AtomicReference<Response> firstAbort = new AtomicReference<>();
     filter.filter(
