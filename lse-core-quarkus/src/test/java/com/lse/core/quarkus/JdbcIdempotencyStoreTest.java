@@ -1,0 +1,242 @@
+package com.lse.core.quarkus;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.lse.core.kernel.IdempotencyKeyScope;
+import com.lse.core.kernel.IdempotencyRecord;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+@Testcontainers
+class JdbcIdempotencyStoreTest {
+
+  private static final UUID ORG = UUID.fromString("11111111-1111-1111-1111-111111111111");
+  private static final Instant T0 = Instant.parse("2027-01-01T10:00:00Z");
+  private static final Duration TTL = Duration.ofHours(24);
+  private static final Duration STALE = Duration.ofMinutes(5);
+
+  @Container
+  static final PostgreSQLContainer PG =
+      new PostgreSQLContainer(DockerImageName.parse("postgres:17-alpine"));
+
+  private final AtomicReference<Instant> now = new AtomicReference<>(T0);
+  private final Clock clock =
+      new Clock() {
+        @Override
+        public ZoneId getZone() {
+          return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+          return this;
+        }
+
+        @Override
+        public Instant instant() {
+          return now.get();
+        }
+      };
+
+  private JdbcIdempotencyStore store;
+
+  @BeforeAll
+  static void createSchema() throws Exception {
+    String ddl =
+        new String(
+            JdbcIdempotencyStoreTest.class
+                .getClassLoader()
+                .getResourceAsStream("db/migration/V0002__platform_idempotency.sql")
+                .readAllBytes(),
+            StandardCharsets.UTF_8);
+    try (Connection conn =
+            DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+        Statement st = conn.createStatement()) {
+      st.execute(ddl);
+    }
+  }
+
+  @BeforeEach
+  void setUp() throws Exception {
+    now.set(T0);
+    try (Connection conn =
+            DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+        Statement st = conn.createStatement()) {
+      st.execute("TRUNCATE idempotency_record");
+    }
+    store = new JdbcIdempotencyStore(dataSource(), clock, STALE);
+  }
+
+  @Test
+  void claimThenSecondClaimIsInProgressAndSaveReplays() {
+    IdempotencyKeyScope scope = scope("key-1");
+
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.InProgress("hash-1"));
+    assertThat(store.find(scope)).isEmpty();
+
+    IdempotencyRecord record =
+        new IdempotencyRecord(
+            "hash-1",
+            201,
+            "{\"id\":\"b-1\"}".getBytes(StandardCharsets.UTF_8),
+            "application/json",
+            Map.of("Location", List.of("/v1/bookings/b-1")),
+            T0.plus(TTL));
+    store.save(scope, record);
+
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.Existing(record));
+    assertThat(store.find(scope)).contains(record);
+  }
+
+  @Test
+  void releaseOnlyReleasesMatchingInProgressClaim() {
+    IdempotencyKeyScope scope = scope("key-2");
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+
+    store.release(scope, "other-hash");
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.InProgress.class);
+
+    store.release(scope, "hash-1");
+    assertThat(store.claim(scope, "hash-2", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  @Test
+  void releaseNeverDeletesCompletedRecord() {
+    IdempotencyKeyScope scope = scope("key-3");
+    store.claim(scope, "hash-1", T0.plus(TTL));
+    IdempotencyRecord record =
+        new IdempotencyRecord("hash-1", 200, new byte[0], "application/json", T0.plus(TTL));
+    store.save(scope, record);
+
+    store.release(scope, "hash-1");
+
+    assertThat(store.find(scope)).contains(record);
+  }
+
+  @Test
+  void expiredRecordCanBeClaimedAgain() {
+    IdempotencyKeyScope scope = scope("key-4");
+    store.claim(scope, "hash-1", T0.plus(TTL));
+    store.save(
+        scope, new IdempotencyRecord("hash-1", 200, new byte[0], "application/json", T0.plus(TTL)));
+
+    now.set(T0.plus(TTL).plusSeconds(1));
+
+    assertThat(store.find(scope)).isEmpty();
+    assertThat(store.claim(scope, "hash-2", now.get().plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  @Test
+  void staleInProgressClaimIsTakenOverButFreshClaimIsNot() {
+    IdempotencyKeyScope scope = scope("key-5");
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+
+    now.set(T0.plus(STALE).minusSeconds(1));
+    assertThat(store.claim(scope, "hash-1", now.get().plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.InProgress.class);
+
+    now.set(T0.plus(STALE).plusSeconds(1));
+    assertThat(store.claim(scope, "hash-1", now.get().plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  @Test
+  void scopesAreIsolatedByOrganizationAndKey() {
+    IdempotencyKeyScope a = scope("key-6");
+    IdempotencyKeyScope otherOrg =
+        new IdempotencyKeyScope(
+            UUID.fromString("22222222-2222-2222-2222-222222222222"),
+            "principal-1",
+            "POST /v1/bookings",
+            "key-6");
+    IdempotencyKeyScope noOrg =
+        new IdempotencyKeyScope(null, "principal-1", "POST /v1/bookings", "key-6");
+
+    assertThat(store.claim(a, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+    assertThat(store.claim(otherOrg, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+    assertThat(store.claim(noOrg, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  private static IdempotencyKeyScope scope(String key) {
+    return new IdempotencyKeyScope(ORG, "principal-1", "POST /v1/bookings", key);
+  }
+
+  private static DataSource dataSource() {
+    return new DataSource() {
+      @Override
+      public Connection getConnection() throws SQLException {
+        return DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
+      }
+
+      @Override
+      public Connection getConnection(String username, String password) throws SQLException {
+        return DriverManager.getConnection(PG.getJdbcUrl(), username, password);
+      }
+
+      @Override
+      public PrintWriter getLogWriter() {
+        return null;
+      }
+
+      @Override
+      public void setLogWriter(PrintWriter out) {}
+
+      @Override
+      public void setLoginTimeout(int seconds) {}
+
+      @Override
+      public int getLoginTimeout() {
+        return 0;
+      }
+
+      @Override
+      public Logger getParentLogger() {
+        return Logger.getGlobal();
+      }
+
+      @Override
+      public <T> T unwrap(Class<T> iface) throws SQLException {
+        throw new SQLException("not a wrapper");
+      }
+
+      @Override
+      public boolean isWrapperFor(Class<?> iface) {
+        return false;
+      }
+    };
+  }
+}
