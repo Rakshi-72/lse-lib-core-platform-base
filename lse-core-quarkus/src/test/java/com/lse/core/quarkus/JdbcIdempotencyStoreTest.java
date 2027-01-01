@@ -214,7 +214,9 @@ class JdbcIdempotencyStoreTest {
     store.claim(scope, "hash-1", T0.plus(TTL));
     assertThat(store.find(scope)).isEmpty();
     store.save(
-        scope, new IdempotencyRecord("hash-1", 200, new byte[0], null, Map.of(), T0.plus(TTL)));
+        scope,
+        new IdempotencyRecord(
+            "hash-1", 200, new byte[0], "application/json", Map.of(), T0.plus(TTL)));
     assertThat(store.find(scope)).isPresent();
     now.set(T0.plus(TTL).plusSeconds(1));
     assertThat(store.find(scope)).isEmpty();
