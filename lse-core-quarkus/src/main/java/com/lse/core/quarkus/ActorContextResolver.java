@@ -20,7 +20,8 @@ import java.util.UUID;
  *
  * <p>{@code X-Tenant-Id} is only a selection hint. Tenant access is granted only when the
  * service-provided membership resolver confirms an active membership for that subject and
- * organization. X-LSE-* headers are considered only by the trusted-service resolver after it authenticates the service principal.
+ * organization. X-LSE-* headers are considered only by the trusted-service resolver after it
+ * authenticates the service principal.
  */
 public final class ActorContextResolver {
 
