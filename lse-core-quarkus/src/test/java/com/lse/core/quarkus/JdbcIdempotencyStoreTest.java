@@ -202,8 +202,7 @@ class JdbcIdempotencyStoreTest {
         .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ZERO))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(
-            () -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ofMinutes(-1)))
+    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ofMinutes(-1)))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(new JdbcIdempotencyStore(dataSource(), clock)).isNotNull();
   }
@@ -215,9 +214,7 @@ class JdbcIdempotencyStoreTest {
     store.claim(scope, "hash-1", T0.plus(TTL));
     assertThat(store.find(scope)).isEmpty();
     store.save(
-        scope,
-        new IdempotencyRecord(
-            "hash-1", 200, new byte[0], null, Map.of(), T0.plus(TTL)));
+        scope, new IdempotencyRecord("hash-1", 200, new byte[0], null, Map.of(), T0.plus(TTL)));
     assertThat(store.find(scope)).isPresent();
     now.set(T0.plus(TTL).plusSeconds(1));
     assertThat(store.find(scope)).isEmpty();
@@ -244,7 +241,8 @@ class JdbcIdempotencyStoreTest {
     IdempotencyKeyScope scope = scope("key-nulls");
     assertThatThrownBy(() -> store.claim(null, "h", T0)).isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> store.claim(scope, null, T0)).isInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> store.claim(scope, "h", null)).isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> store.claim(scope, "h", null))
+        .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> store.find(null)).isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> store.save(null, null)).isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> store.save(scope, null)).isInstanceOf(NullPointerException.class);
