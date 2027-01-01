@@ -16,5 +16,6 @@ import java.util.Optional;
 @FunctionalInterface
 public interface TrustedActorContextResolver {
 
-  Optional<ActorContext> resolve(Principal verifiedPrincipal, Map<String, String> propagatedActorHeaders);
+  Optional<ActorContext> resolve(
+      Principal verifiedPrincipal, Map<String, String> propagatedActorHeaders);
 }
