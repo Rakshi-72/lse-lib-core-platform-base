@@ -229,13 +229,17 @@ class QuarkusPrimitivesTest {
   @Test
   void actorContextResolverAllowsOnlyExplicitTrustedActorResolution() {
     ActorContext.SystemJob job = new ActorContext.SystemJob("tenant-sync");
-    ActorContextResolver resolver =
-        new ActorContextResolver(null, (principal, headers) -> Optional.of(job));
-
     Map<String, String> propagatedHeaders =
         Map.of(
             ActorContextHeaders.HEADER_ACTOR_TYPE, "system_job",
             ActorContextHeaders.HEADER_ACTOR_ID, "tenant-sync");
+    ActorContextResolver resolver =
+        new ActorContextResolver(
+            null,
+            (principal, headers) -> {
+              assertThat(headers).isEqualTo(propagatedHeaders);
+              return Optional.of(job);
+            });
     assertThat(resolver.resolve(securityContext(USER_1.toString()), null, propagatedHeaders))
         .isEqualTo(job);
   }
@@ -284,10 +288,14 @@ class QuarkusPrimitivesTest {
         requestContext(
             authenticatedUser,
             Map.of(
-                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER, "same-key",
-                ActorContextHeaders.HEADER_ACTOR_TYPE, "tenant",
-                ActorContextHeaders.HEADER_ACTOR_ID, USER_1.toString(),
-                ActorContextHeaders.HEADER_ORG_ID, ORG_A.toString()),
+                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER,
+                "same-key",
+                ActorContextHeaders.HEADER_ACTOR_TYPE,
+                "tenant",
+                ActorContextHeaders.HEADER_ACTOR_ID,
+                USER_1.toString(),
+                ActorContextHeaders.HEADER_ORG_ID,
+                ORG_A.toString()),
             body,
             firstAbort));
     assertThat(firstAbort.get()).isNull();
@@ -297,10 +305,14 @@ class QuarkusPrimitivesTest {
         requestContext(
             authenticatedUser,
             Map.of(
-                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER, "same-key",
-                ActorContextHeaders.HEADER_ACTOR_TYPE, "tenant",
-                ActorContextHeaders.HEADER_ACTOR_ID, USER_1.toString(),
-                ActorContextHeaders.HEADER_ORG_ID, ORG_B.toString()),
+                IdempotencyKeyFilter.IDEMPOTENCY_KEY_HEADER,
+                "same-key",
+                ActorContextHeaders.HEADER_ACTOR_TYPE,
+                "tenant",
+                ActorContextHeaders.HEADER_ACTOR_ID,
+                USER_1.toString(),
+                ActorContextHeaders.HEADER_ORG_ID,
+                ORG_B.toString()),
             body,
             secondAbort));
 
