@@ -107,7 +107,8 @@ public final class OutboxRelay {
           outboxRepository.markPublished(conn, event.id(), clock.instant());
           published++;
         } catch (InterruptedException ex) {
-          // Leave the interrupted event untouched, commit already-published rows, and re-interrupt.
+          // Leave the interrupted event untouched, commit already-published rows, and re-interrupt
+          // in finally so commit/rollback/setAutoCommit finish cleanly without losing the flag.
           interrupted = true;
           break;
         } catch (Exception ex) {
@@ -140,15 +141,18 @@ public final class OutboxRelay {
       if (deadLettered > 0) {
         dlqCounter.increment(deadLettered);
       }
-      if (interrupted) {
-        Thread.currentThread().interrupt();
-      }
       return new RelayResult(claimed.size(), published, retried, deadLettered);
     } catch (SQLException | RuntimeException ex) {
       conn.rollback();
       throw ex;
     } finally {
-      conn.setAutoCommit(previousAutoCommit);
+      try {
+        conn.setAutoCommit(previousAutoCommit);
+      } finally {
+        if (interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      }
     }
   }
 
