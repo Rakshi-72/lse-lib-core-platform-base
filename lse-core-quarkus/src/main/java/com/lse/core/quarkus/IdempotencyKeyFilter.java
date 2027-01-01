@@ -120,7 +120,8 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
                     : null)
             .resolve(
                 requestContext.getSecurityContext(),
-                requestContext.getHeaderString(ActorContextResolver.TENANT_ID_HEADER));
+                requestContext.getHeaderString(ActorContextResolver.TENANT_ID_HEADER),
+                captureActorHeaders(requestContext));
     IdempotencyKeyScope scope =
         new IdempotencyKeyScope(
             actor.organizationId().orElse(null),
@@ -203,6 +204,24 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
     return CorrelationIdFilter.resolveCorrelationId(
         requestContext.getHeaderString(CorrelationIdFilter.CORRELATION_HEADER),
         requestContext.getHeaderString(CorrelationIdFilter.TRACEPARENT_HEADER));
+  }
+
+  private static Map<String, String> captureActorHeaders(ContainerRequestContext requestContext) {
+    Map<String, String> headers = new LinkedHashMap<>();
+    for (String name :
+        List.of(
+            ActorContextHeaders.HEADER_ACTOR_TYPE,
+            ActorContextHeaders.HEADER_ACTOR_ID,
+            ActorContextHeaders.HEADER_ORG_ID,
+            ActorContextHeaders.HEADER_ROLES,
+            ActorContextHeaders.HEADER_SUPPORT_TICKET,
+            ActorContextHeaders.HEADER_SUPPORT_EXPIRES)) {
+      String value = requestContext.getHeaderString(name);
+      if (value != null) {
+        headers.put(name, value);
+      }
+    }
+    return Map.copyOf(headers);
   }
 
   private static Map<String, List<String>> captureReplayableHeaders(
