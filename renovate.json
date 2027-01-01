@@ -16,5 +16,21 @@
       "username": "Rakshi-72",
       "password": "{{ secrets.LSE_GITHUB_PACKAGES_READ_TOKEN }}"
     }
+  ],
+  "packageRules": [
+    {
+      "description": "Disable self-referential updates for this repository's own reactor modules (managed by release CI, not Renovate)",
+      "matchDatasources": [
+        "maven"
+      ],
+      "matchPackageNames": [
+        "com.lse:lse-lib-core-platform-base",
+        "com.lse:lse-core-kernel",
+        "com.lse:lse-core-quarkus",
+        "com.lse:lse-core-messaging",
+        "com.lse:lse-core-testkit"
+      ],
+      "enabled": false
+    }
   ]
 }
