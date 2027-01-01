@@ -20,6 +20,7 @@ import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.Provider;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -38,7 +39,9 @@ import java.util.Set;
  * <p>Requires an {@link IdempotencyStore} CDI bean supplied by the consuming service. Actor
  * identity comes from the authenticated JAX-RS security context; tenant selection is validated
  * through {@link TenantMembershipResolver}. Unauthenticated mutating requests fail closed rather
- * than sharing an anonymous idempotency scope.
+ * than sharing an anonymous idempotency scope. Canonicalized query parameters are included in the
+ * request fingerprint, and response caching vs. claim release follows {@link
+ * IdempotencyResponsePolicy}.
  */
 @Provider
 @Priority(Priorities.USER)
@@ -91,7 +94,10 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       return;
     }
 
-    String path = requestContext.getUriInfo().getPath();
+    UriInfo uriInfo = requestContext.getUriInfo();
+    String path = uriInfo.getPath();
+    String rawQuery =
+        uriInfo.getRequestUri() != null ? uriInfo.getRequestUri().getRawQuery() : null;
     String traceId = resolveTraceId(requestContext);
 
     String key = requestContext.getHeaderString(IDEMPOTENCY_KEY_HEADER);
@@ -121,7 +127,7 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
 
     byte[] bodyBytes = requestContext.getEntityStream().readAllBytes();
     requestContext.setEntityStream(new ByteArrayInputStream(bodyBytes));
-    String payloadHash = PayloadHasher.sha256Hex(bodyBytes);
+    String payloadHash = PayloadHasher.requestFingerprint(rawQuery, bodyBytes);
 
     IdempotencyKeyScope scope =
         new IdempotencyKeyScope(
@@ -180,7 +186,7 @@ public class IdempotencyKeyFilter implements ContainerRequestFilter, ContainerRe
       return;
     }
     int status = responseContext.getStatus();
-    if (status >= 500) {
+    if (!IdempotencyResponsePolicy.forStatus(status).shouldCache()) {
       evaluator.release(scope, hash);
       return;
     }

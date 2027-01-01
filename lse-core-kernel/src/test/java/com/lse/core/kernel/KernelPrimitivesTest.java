@@ -127,4 +127,54 @@ class KernelPrimitivesTest {
     assertThat(LseClock.fixed(T0).instant()).isEqualTo(T0);
     assertThat(LseClock.utc().instant()).isNotNull();
   }
+
+  @Test
+  void payloadHasherCanonicalizesQueriesAndPreventsQueryBodyCollisions() {
+    assertThat(PayloadHasher.canonicalizeQuery(null)).isEmpty();
+    assertThat(PayloadHasher.canonicalizeQuery("")).isEmpty();
+    assertThat(PayloadHasher.canonicalizeQuery("&&")).isEmpty();
+    assertThat(PayloadHasher.canonicalizeQuery("b=2&a=1")).isEqualTo("a=1&b=2");
+    assertThat(PayloadHasher.canonicalizeQuery("a=1&&b=2&")).isEqualTo("a=1&b=2");
+    assertThat(PayloadHasher.canonicalizeQuery("tag=b&tag=a")).isEqualTo("tag=a&tag=b");
+    assertThat(PayloadHasher.canonicalizeQuery("tag=a&tag=a")).isEqualTo("tag=a&tag=a");
+    assertThat(PayloadHasher.canonicalizeQuery("flag"))
+        .isEqualTo("flag")
+        .isNotEqualTo(PayloadHasher.canonicalizeQuery("flag="));
+    assertThat(PayloadHasher.canonicalizeQuery("flag=1&flag&flag=")).isEqualTo("flag&flag=&flag=1");
+    assertThat(PayloadHasher.canonicalizeQuery("q=%61&p=%7e")).isEqualTo("p=~&q=a");
+    assertThat(PayloadHasher.canonicalizeQuery("name=%C3%A9"))
+        .isEqualTo(PayloadHasher.canonicalizeQuery("name=é"))
+        .isEqualTo("name=%C3%A9");
+    assertThat(PayloadHasher.canonicalizeQuery("q=a+b"))
+        .isEqualTo("q=a%2Bb")
+        .isNotEqualTo(PayloadHasher.canonicalizeQuery("q=a%20b"));
+    assertThat(PayloadHasher.canonicalizeQuery("a=1%26b%3D2"))
+        .isEqualTo("a=1%26b%3D2")
+        .isNotEqualTo(PayloadHasher.canonicalizeQuery("a=1&b=2"));
+    assertThat(PayloadHasher.canonicalizeQuery("emoji=😀")).isEqualTo("emoji=%F0%9F%98%80");
+
+    assertThatThrownBy(() -> PayloadHasher.canonicalizeQuery("bad=%2"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> PayloadHasher.canonicalizeQuery("bad=%ZZ"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> PayloadHasher.canonicalizeQuery("bad=%2G"))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    byte[] bodyX = "x".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    byte[] bodyCombined = "a=1\nx".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(PayloadHasher.requestFingerprint("b=2&a=1", bodyX))
+        .isEqualTo(PayloadHasher.requestFingerprint("a=1&b=2", bodyX));
+    assertThat(PayloadHasher.requestFingerprint(null, bodyX))
+        .isEqualTo(PayloadHasher.requestFingerprint("", bodyX));
+    assertThat(PayloadHasher.requestFingerprint("dryRun=true", bodyX))
+        .isNotEqualTo(PayloadHasher.requestFingerprint("dryRun=false", bodyX));
+    assertThat(PayloadHasher.requestFingerprint("a=1", bodyX))
+        .isNotEqualTo(PayloadHasher.requestFingerprint("", bodyCombined));
+    assertThat(PayloadHasher.requestFingerprint("tag=a&tag=b", bodyX))
+        .isNotEqualTo(PayloadHasher.requestFingerprint("tag=a&tag=c", bodyX));
+    assertThat(PayloadHasher.requestFingerprint("tag=a&tag=a", bodyX))
+        .isNotEqualTo(PayloadHasher.requestFingerprint("tag=a", bodyX));
+    assertThat(PayloadHasher.requestFingerprint("flag", bodyX))
+        .isNotEqualTo(PayloadHasher.requestFingerprint("flag=", bodyX));
+  }
 }
