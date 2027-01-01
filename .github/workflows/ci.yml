@@ -16,7 +16,7 @@ jobs:
     concurrency:
       group: lib-release-${{ github.ref }}
       cancel-in-progress: false
-    uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.9
+    uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.10
     with:
       artifact-name: lse-lib-core-platform-base
       java-version: "25"
@@ -28,3 +28,8 @@ jobs:
       auto-release: true
       push-to-main: true
       version-properties: lse.platform.base.version
+      # LSE-60: run CI-based SonarQube Cloud scan in the same Maven verify session so JaCoCo XML
+      # reports populate PR New Code coverage (Automatic Analysis disabled in SonarCloud UI).
+      sonar-enabled: true
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
