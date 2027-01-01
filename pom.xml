@@ -42,7 +42,7 @@
     </distributionManagement>
 
     <properties>
-        <lse.platform.base.version>0.1.0</lse.platform.base.version>
+        <lse.platform.base.version>0.1.2</lse.platform.base.version>
         <lse.assertj.version>3.27.7</lse.assertj.version>
     </properties>
 
