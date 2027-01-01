@@ -258,6 +258,9 @@ class QuarkusPrimitivesTest {
       }
 
       @Override
+      public String getAuthenticationScheme() {
+        return "OIDC";
+      }
     };
   }
 
