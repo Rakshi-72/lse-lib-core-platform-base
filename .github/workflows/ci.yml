@@ -17,5 +17,6 @@ jobs:
     with:
       artifact-name: lse-lib-core-platform-base
       java-version: "25"
-      # Disabled until lib-release.yml supports multi-module <parent><version> bumping.
-      auto-release: false
+      # LSE-69: publish coordinated tag-only releases for all library modules.
+      auto-release: true
+      version-properties: lse.platform.base.version
