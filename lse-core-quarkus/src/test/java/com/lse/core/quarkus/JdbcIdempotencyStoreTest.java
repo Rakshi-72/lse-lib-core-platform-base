@@ -184,23 +184,58 @@ class JdbcIdempotencyStoreTest {
   }
 
   @Test
-  void longScopeValuesAreAccepted() {
-    String longKey = "k".repeat(500);
+  void uncompressibleLongScopeExceedingBtreeLimitIsAccepted() {
+    String alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    java.util.Random rng = new java.util.Random(42L);
+    StringBuilder randomKey = new StringBuilder(4096);
+    for (int i = 0; i < 4096; i++) {
+      randomKey.append(alphabet.charAt(rng.nextInt(alphabet.length())));
+    }
     IdempotencyKeyScope scope =
-        new IdempotencyKeyScope(ORG, "p".repeat(300), "POST /v1/" + "x".repeat(600), longKey);
+        new IdempotencyKeyScope(
+            ORG, "p".repeat(300), "POST /v1/" + "x".repeat(600), randomKey.toString());
     assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
         .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
-    store.save(
-        scope, new IdempotencyRecord("hash-1", 200, new byte[0], "application/json", T0.plus(TTL)));
-    assertThat(store.find(scope)).isPresent();
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.InProgress("hash-1"));
+    IdempotencyRecord record =
+        new IdempotencyRecord("hash-1", 200, new byte[0], "application/json", T0.plus(TTL));
+    store.save(scope, record);
+    assertThat(store.find(scope)).contains(record);
+
+    String releaseKey = randomKey.substring(0, 4095) + (randomKey.charAt(4095) == 'a' ? 'b' : 'a');
+    IdempotencyKeyScope releaseScope =
+        new IdempotencyKeyScope(ORG, "p".repeat(300), "POST /v1/" + "x".repeat(600), releaseKey);
+    assertThat(store.claim(releaseScope, "hash-2", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+    store.release(releaseScope, "hash-2");
+    assertThat(store.claim(releaseScope, "hash-3", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  @Test
+  void longContentTypeOver200CharsIsStoredAndReplayed() {
+    IdempotencyKeyScope scope = scope("key-long-ct");
+    String contentType =
+        "application/vnd.lse.booking+json; profile=\"https://api.example.com/profiles/"
+            + "a".repeat(220)
+            + "\"";
+    assertThat(contentType.length()).isGreaterThan(250);
+    store.claim(scope, "hash-ct", T0.plus(TTL));
+    IdempotencyRecord record =
+        new IdempotencyRecord(
+            "hash-ct", 201, "{}".getBytes(StandardCharsets.UTF_8), contentType, T0.plus(TTL));
+    store.save(scope, record);
+    assertThat(store.find(scope)).contains(record);
+    assertThat(store.claim(scope, "hash-ct", T0.plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.Existing(record));
   }
 
   @Test
   void nilUuidOrganizationIsRejected() {
-    assertThatThrownBy(
-            () ->
-                new IdempotencyKeyScope(
-                    new UUID(0L, 0L), "principal-1", "POST /v1/bookings", "key-nil"))
+    assertThatThrownBy(() ->
+            new IdempotencyKeyScope(
+                new UUID(0L, 0L), "principal-1", "POST /v1/bookings", "key-nil"))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
