@@ -11,7 +11,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -27,16 +26,14 @@ import javax.sql.DataSource;
  * <p>Requires the {@code idempotency_record} table from {@code
  * db/migration/V0002__platform_idempotency.sql} (run by the consuming service's Flyway). Claims are
  * atomic: a single {@code INSERT ... ON CONFLICT DO UPDATE} reserves the scope, taking over only
- * rows that are expired or whose in-progress claim is older than the stale-claim timeout (the
- * previous holder is presumed crashed). Completed, unexpired records are never taken over.
+ * expired rows. An unexpired in-progress claim is never taken over, however old it is, matching
+ * {@link InMemoryIdempotencyStore} semantics: a slow-but-alive holder keeps its claim until the
+ * record expires (ADR-006 TTL), so a second handler can never execute concurrently.
  *
  * <p>The consuming service supplies the {@link DataSource} (for example the Quarkus Agroal
  * datasource) and registers this store as its {@link IdempotencyStore} CDI bean.
  */
 public final class JdbcIdempotencyStore implements IdempotencyStore {
-
-  /** Default age after which an unfinished claim is treated as abandoned. */
-  public static final Duration DEFAULT_STALE_CLAIM_TIMEOUT = Duration.ofMinutes(5);
 
   private static final UUID NO_ORGANIZATION = new UUID(0L, 0L);
   private static final int MAX_CLAIM_ATTEMPTS = 3;
@@ -58,8 +55,6 @@ public final class JdbcIdempotencyStore implements IdempotencyStore {
         claimed_at = EXCLUDED.claimed_at,
         expires_at = EXCLUDED.expires_at
       WHERE idempotency_record.expires_at <= ?
-         OR (idempotency_record.status = 'IN_PROGRESS'
-             AND idempotency_record.claimed_at <= ?)
       RETURNING status
       """;
 
@@ -99,22 +94,11 @@ public final class JdbcIdempotencyStore implements IdempotencyStore {
 
   private final DataSource dataSource;
   private final Clock clock;
-  private final Duration staleClaimTimeout;
   private final ObjectMapper objectMapper;
 
   public JdbcIdempotencyStore(DataSource dataSource, Clock clock) {
-    this(dataSource, clock, DEFAULT_STALE_CLAIM_TIMEOUT);
-  }
-
-  public JdbcIdempotencyStore(DataSource dataSource, Clock clock, Duration staleClaimTimeout) {
     this.dataSource = Objects.requireNonNull(dataSource, "dataSource must not be null");
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
-    this.staleClaimTimeout =
-        Objects.requireNonNull(staleClaimTimeout, "staleClaimTimeout must not be null");
-    if (staleClaimTimeout.isNegative() || staleClaimTimeout.isZero()) {
-      throw new IllegalArgumentException(
-          "staleClaimTimeout must be positive, got " + staleClaimTimeout);
-    }
     this.objectMapper = new ObjectMapper();
   }
 
@@ -208,7 +192,6 @@ public final class JdbcIdempotencyStore implements IdempotencyStore {
       ps.setTimestamp(6, Timestamp.from(now));
       ps.setTimestamp(7, Timestamp.from(expiresAt));
       ps.setTimestamp(8, Timestamp.from(now));
-      ps.setTimestamp(9, Timestamp.from(now.minus(staleClaimTimeout)));
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next();
       }

@@ -36,7 +36,6 @@ class JdbcIdempotencyStoreTest {
   private static final UUID ORG = UUID.fromString("11111111-1111-1111-1111-111111111111");
   private static final Instant T0 = Instant.parse("2027-01-01T10:00:00Z");
   private static final Duration TTL = Duration.ofHours(24);
-  private static final Duration STALE = Duration.ofMinutes(5);
 
   @Container
   static final PostgreSQLContainer PG =
@@ -87,7 +86,7 @@ class JdbcIdempotencyStoreTest {
         Statement st = conn.createStatement()) {
       st.execute("TRUNCATE idempotency_record");
     }
-    store = new JdbcIdempotencyStore(dataSource(), clock, STALE);
+    store = new JdbcIdempotencyStore(dataSource(), clock);
   }
 
   @Test
@@ -158,18 +157,51 @@ class JdbcIdempotencyStoreTest {
   }
 
   @Test
-  void staleInProgressClaimIsTakenOverButFreshClaimIsNot() {
+  void inProgressClaimBlocksUntilExpiryHoweverOldItIs() {
     IdempotencyKeyScope scope = scope("key-5");
     assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
         .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
 
-    now.set(T0.plus(STALE).minusSeconds(1));
+    // Fresh claim blocks, same or different payload.
+    now.set(T0.plus(Duration.ofMinutes(1)));
     assertThat(store.claim(scope, "hash-1", now.get().plus(TTL)))
-        .isInstanceOf(IdempotencyStore.ClaimResult.InProgress.class);
+        .isEqualTo(new IdempotencyStore.ClaimResult.InProgress("hash-1"));
+    assertThat(store.claim(scope, "hash-2", now.get().plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.InProgress("hash-1"));
 
-    now.set(T0.plus(STALE).plusSeconds(1));
+    // Old (slow-but-alive holder) claim still blocks: no stale takeover, so a
+    // second handler can never execute concurrently or with a different payload.
+    now.set(T0.plus(Duration.ofHours(12)));
     assertThat(store.claim(scope, "hash-1", now.get().plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.InProgress("hash-1"));
+    assertThat(store.claim(scope, "hash-2", now.get().plus(TTL)))
+        .isEqualTo(new IdempotencyStore.ClaimResult.InProgress("hash-1"));
+
+    // Only expiry frees the scope.
+    now.set(T0.plus(TTL).plusSeconds(1));
+    assertThat(store.claim(scope, "hash-2", now.get().plus(TTL)))
         .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+  }
+
+  @Test
+  void longScopeValuesAreAccepted() {
+    String longKey = "k".repeat(500);
+    IdempotencyKeyScope scope =
+        new IdempotencyKeyScope(ORG, "p".repeat(300), "POST /v1/" + "x".repeat(600), longKey);
+    assertThat(store.claim(scope, "hash-1", T0.plus(TTL)))
+        .isInstanceOf(IdempotencyStore.ClaimResult.Claimed.class);
+    store.save(
+        scope, new IdempotencyRecord("hash-1", 200, new byte[0], "application/json", T0.plus(TTL)));
+    assertThat(store.find(scope)).isPresent();
+  }
+
+  @Test
+  void nilUuidOrganizationIsRejected() {
+    assertThatThrownBy(
+            () ->
+                new IdempotencyKeyScope(
+                    new UUID(0L, 0L), "principal-1", "POST /v1/bookings", "key-nil"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -198,12 +230,6 @@ class JdbcIdempotencyStoreTest {
         .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), null))
         .isInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, null))
-        .isInstanceOf(NullPointerException.class);
-    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ZERO))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new JdbcIdempotencyStore(dataSource(), clock, Duration.ofMinutes(-1)))
-        .isInstanceOf(IllegalArgumentException.class);
     assertThat(new JdbcIdempotencyStore(dataSource(), clock)).isNotNull();
   }
 

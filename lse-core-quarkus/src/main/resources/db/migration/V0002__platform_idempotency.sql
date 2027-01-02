@@ -6,9 +6,9 @@
 -- consuming services run both migrations with Flyway.
 CREATE TABLE idempotency_record (
   organization_id UUID NOT NULL,
-  principal_id VARCHAR(200) NOT NULL,
-  http_method_path VARCHAR(500) NOT NULL,
-  idempotency_key VARCHAR(200) NOT NULL,
+  principal_id TEXT NOT NULL,
+  http_method_path TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
   payload_hash VARCHAR(128) NOT NULL,
   status VARCHAR(20) NOT NULL CHECK (status IN ('IN_PROGRESS', 'COMPLETED')),
   response_status INT,
