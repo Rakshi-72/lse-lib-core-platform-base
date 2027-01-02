@@ -103,7 +103,7 @@ class JdbcIdempotencyStoreTest {
         new IdempotencyRecord(
             "hash-1",
             201,
-            "{\"id\":\"b-1\"}".getBytes(StandardCharsets.UTF_8),
+            "{\\"id\\":\\"b-1\\"}".getBytes(StandardCharsets.UTF_8),
             "application/json",
             Map.of("Location", List.of("/v1/bookings/b-1")),
             T0.plus(TTL));
